@@ -34,6 +34,17 @@ mvn install:install-file -Dfile=OntaDev_Libs.jar -DgroupId=com.ontadev -Dartifac
 </dependency>
 ```
 
+## Сборка из исходников
+
+Команда `mvn clean install` из корня собирает Maven-модули и создаёт
+`target/OntaDev_Libs.jar`. Финальный модуль `libs` сохраняет координаты
+`com.ontadev:libs` и включает остальные модули в серверный JAR.
+
+У каждого модуля свой POM и каталоги `src/main/java` и `src/test/java`
+в `modules/`. Серверный `plugin.yml` находится в `modules/libs/src/main/resources`.
+Для сборки одного модуля с зависимостями
+можно использовать, например, `mvn -pl modules/libs-menu -am test`.
+
 ## Быстрый старт
 
 Главный класс плагина наследует `OntaDev_Template`:

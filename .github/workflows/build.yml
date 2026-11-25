@@ -37,14 +37,14 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ONTADEV_Libs.jar
-          path: target/*.jar
+          path: target/OntaDev_Libs.jar
           if-no-files-found: error
 
       - name: Extract Maven metadata
         id: maven-metadata
         run: |
-          version=$(mvn -q -DforceStdout -Dexpression=project.version help:evaluate)
-          project_name=$(mvn -q -DforceStdout -Dexpression=project.name help:evaluate)
+          version=$(mvn -N -q -DforceStdout -Dexpression=project.version help:evaluate)
+          project_name=$(mvn -N -q -DforceStdout -Dexpression=project.name help:evaluate)
           echo "version=${version}" >> $GITHUB_OUTPUT
           echo "name=${project_name}" >> $GITHUB_OUTPUT
 
@@ -54,6 +54,6 @@ jobs:
         with:
           tag: ${{ steps.maven-metadata.outputs.version }}
           name: ${{ steps.maven-metadata.outputs.name }} ${{ steps.maven-metadata.outputs.version }}
-          artifacts: target/*.jar
+          artifacts: target/OntaDev_Libs.jar
           allowUpdates: true
           token: ${{ secrets.GITHUB_TOKEN }}
