@@ -121,7 +121,11 @@ public class PluginIoC {
     }
 
     private YamlConfigLoader createConfigLoader(Map<Class<?>, Object> adapters) {
-        YamlConfigLoader loader = new YamlConfigLoader(plugin.getDataFolder().toPath(), adapters);
+        YamlConfigLoader loader = new YamlConfigLoader(plugin.getDataFolder().toPath(), adapters, task -> {
+            if (!plugin.isEnabled()) throw new java.util.concurrent.RejectedExecutionException("Plugin is disabled");
+            if (org.bukkit.Bukkit.isPrimaryThread()) task.run();
+            else plugin.getServer().getScheduler().runTask(plugin, task);
+        });
 
         registerInstance(YamlConfigLoader.class, loader);
 
@@ -200,7 +204,8 @@ public class PluginIoC {
     }
 
     public void shutdownPlugin() {
-        shutdownHandler.runAll();
+        try { shutdownHandler.runAll(); }
+        finally { configLoader.close(); }
     }
 
     /**

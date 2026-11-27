@@ -22,6 +22,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.Callable;
 
 /**
  * Загружает и кеширует YAML-конфиги, сохраняя комментарии при записи.
@@ -29,7 +35,18 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 @Slf4j
 @SuppressWarnings("unused")
-public class YamlConfigLoader {
+public class YamlConfigLoader implements AutoCloseable {
+    private volatile Thread ioThread;
+    private volatile boolean closed;
+    private final java.util.Set<CompletableFuture<?>> reloads = ConcurrentHashMap.newKeySet();
+    private final ExecutorService ioExecutor = new java.util.concurrent.ThreadPoolExecutor(
+            1, 1, 0L, TimeUnit.MILLISECONDS, new java.util.concurrent.ArrayBlockingQueue<>(1024), task -> {
+        Thread thread = new Thread(task, "ontadev-config-io");
+        thread.setDaemon(true);
+        ioThread = thread;
+        return thread;
+    });
+    private final Executor applyExecutor;
     private final Gson gson;
     private final Path dataDirectory;
     private final Yaml yaml;
@@ -45,6 +62,12 @@ public class YamlConfigLoader {
      * @throws RuntimeException если создать каталог не удалось
      */
     public YamlConfigLoader(Path dataDirectory, Map<Class<?>, Object> adapters) {
+        this(dataDirectory, adapters, Runnable::run);
+    }
+
+    /** applyExecutor must dispatch reload application to the owning plugin's main thread. */
+    public YamlConfigLoader(Path dataDirectory, Map<Class<?>, Object> adapters, Executor applyExecutor) {
+        this.applyExecutor = java.util.Objects.requireNonNull(applyExecutor);
         this.dataDirectory = dataDirectory;
 
         if (!Files.exists(dataDirectory)) {
@@ -86,17 +109,53 @@ public class YamlConfigLoader {
     }
 
     private void saveConfig(YamlConfig instance, boolean generateComments) {
-        Path file = instance.getFile();
+        if (Thread.currentThread() == ioThread) throw new IllegalStateException("Use saveConfigAsync from I/O callbacks");
+        await(enqueueSave(instance, generateComments));
+    }
 
+    /** Captures values on the caller thread, then writes them in submission order. */
+    public CompletableFuture<Void> saveConfigAsync(YamlConfig instance) {
+        return enqueueSave(instance, false);
+    }
+
+    private CompletableFuture<Void> enqueueSave(YamlConfig instance, boolean generateComments) {
+        final Path file = instance.getFile();
+        if (file == null) return failed(new IllegalStateException("Config is not attached to a file"));
+        final Map<String, Object> snapshot;
         try {
-            JsonElement jsonElement = gson.toJsonTree(instance);
-
-            Map<String, Object> yamlMap = gson.fromJson(jsonElement, mapToken.getType());
-            preservingYaml.save(file, yamlMap, generateComments ? instance : null);
-        } catch (IOException e) {
-            log.error("Error while saving config {}", instance.getFileName(), e);
-            throw new RuntimeException("Failed to save " + instance.getFileName(), e);
+            snapshot = gson.fromJson(gson.toJsonTree(instance), mapToken.getType());
+        } catch (Exception e) {
+            return failed(e);
         }
+        return submitIo(() -> {
+            preservingYaml.save(file, snapshot, generateComments ? instance : null);
+            return null;
+        });
+    }
+
+    private <T> CompletableFuture<T> submitIo(Callable<T> action) {
+        CompletableFuture<T> result = new CompletableFuture<>();
+        try {
+            ioExecutor.execute(() -> {
+                try { result.complete(action.call()); }
+                catch (Throwable error) { result.completeExceptionally(error); }
+            });
+        } catch (java.util.concurrent.RejectedExecutionException error) {
+            result.completeExceptionally(error);
+        }
+        return result;
+    }
+
+    private static <T> CompletableFuture<T> failed(Exception error) {
+        CompletableFuture<T> result = new CompletableFuture<>();
+        result.completeExceptionally(error);
+        return result;
+    }
+
+    private <T> T await(CompletableFuture<T> future) {
+        if (Thread.currentThread() == ioThread) throw new IllegalStateException("Use async config APIs from I/O callbacks");
+        try { return future.join(); }
+        catch (CompletionException e) { throw new RuntimeException("Config I/O failed", e.getCause()); }
     }
 
     /**
@@ -109,24 +168,42 @@ public class YamlConfigLoader {
      * @throws RuntimeException если чтение или десериализация завершились ошибкой
      */
     public <T extends YamlConfig> void reloadConfig(T instance) {
+        if (Thread.currentThread() == ioThread) throw new IllegalStateException("Use reloadConfigAsync from I/O callbacks");
+        if (instance.getFile() == null) throw new IllegalStateException("Config is not attached to a file");
+        applyReload(instance, await(readConfigAsync(instance)));
+    }
+
+    /** Reads off-thread; completes after deserialization and application on applyExecutor. */
+    public <T extends YamlConfig> CompletableFuture<Void> reloadConfigAsync(T instance) {
+        if (closed) return failed(new IllegalStateException("Config loader is closed"));
+        CompletableFuture<Void> result = readConfigAsync(instance).thenAcceptAsync(json -> {
+            if (closed) throw new IllegalStateException("Config loader is closed");
+            applyReload(instance, json);
+        }, applyExecutor);
+        reloads.add(result);
+        result.whenComplete((ignored, error) -> reloads.remove(result));
+        if (closed) result.completeExceptionally(new IllegalStateException("Config loader is closed"));
+        return result;
+    }
+
+    private CompletableFuture<JsonElement> readConfigAsync(YamlConfig instance) {
         Path file = instance.getFile();
-        if (file == null) {
-            throw new IllegalStateException("Config is not attached to a file: " + instance.getFileName());
-        }
+        if (file == null) return failed(new IllegalStateException("Config is not attached to a file"));
+        return submitIo(() -> {
+            try (Reader reader = Files.newBufferedReader(file)) {
+                synchronized (yaml) {
+                    return gson.toJsonTree(yaml.load(reader));
+                }
+            }
+        });
+    }
 
-        try (Reader reader = Files.newBufferedReader(file)) {
-            Object rawYaml = yaml.load(reader);
-            JsonElement jsonFromYaml = gson.toJsonTree(rawYaml);
-
-            @SuppressWarnings("unchecked")
-            T loaded = (T) gson.fromJson(jsonFromYaml, instance.getClass());
-            loaded.setFile(file);
-            loaded.setConfigLoader(this);
-            instance.applyFrom(loaded);
-        } catch (Exception e) {
-            log.error("Failed to reload config {}", instance.getFileName(), e);
-            throw new RuntimeException("Failed to reload " + instance.getFileName(), e);
-        }
+    private void applyReload(YamlConfig instance, JsonElement json) {
+        YamlConfig loaded = gson.fromJson(json, instance.getClass());
+        if (loaded == null) throw new IllegalArgumentException("Config must contain a YAML object");
+        loaded.setFile(instance.getFile());
+        loaded.setConfigLoader(this);
+        instance.applyFrom(loaded);
     }
 
     /**
@@ -162,7 +239,8 @@ public class YamlConfigLoader {
             }
 
             try (Reader reader = Files.newBufferedReader(file)) {
-                Object rawYaml = yaml.load(reader);
+                Object rawYaml;
+                synchronized (yaml) { rawYaml = yaml.load(reader); }
                 JsonElement jsonFromYaml = gson.toJsonTree(rawYaml);
 
                 T loadedInstance = gson.fromJson(jsonFromYaml, type);
@@ -189,7 +267,7 @@ public class YamlConfigLoader {
     private <T extends YamlConfig> void handleMissingFile(Path file, String fileName, T instance) throws IOException {
         try (InputStream in = getClass().getClassLoader().getResourceAsStream(fileName)) {
             if (in != null) {
-                Files.copy(in, file);
+                await(submitIo(() -> { Files.copy(in, file); return null; }));
             } else {
                 saveConfig(instance, true);
             }
@@ -225,6 +303,33 @@ public class YamlConfigLoader {
      */
     public void saveAll() {
         cacheConfigs.values().forEach(this::saveConfig);
+    }
+
+    /** Completes when all previously submitted file operations have finished. */
+    public CompletableFuture<Void> flushAsync() {
+        return submitIo(() -> null);
+    }
+
+    public CompletableFuture<Void> saveAllAsync() {
+        return CompletableFuture.allOf(cacheConfigs.values().stream()
+                .map(this::saveConfigAsync).toArray(CompletableFuture[]::new));
+    }
+
+    /** Drains accepted writes before releasing the worker. Does not wait for main-thread callbacks. */
+    @Override
+    public void close() {
+        closed = true;
+        reloads.forEach(future -> future.completeExceptionally(new IllegalStateException("Config loader is closed")));
+        ioExecutor.shutdown();
+        if (Thread.currentThread() == ioThread) return;
+        try {
+            if (!ioExecutor.awaitTermination(30, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("Timed out draining config I/O");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted draining config I/O", e);
+        }
     }
 
     private String normalize(String name) {

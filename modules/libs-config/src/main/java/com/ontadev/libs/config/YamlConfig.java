@@ -27,15 +27,31 @@ public abstract class YamlConfig {
      * Сохраняет текущие значения, сохраняя существующие YAML-комментарии и неизвестные ключи.
      * Если загрузчик не назначен, ничего не делает.
      *
-     * @throws RuntimeException если сохранить файл не удалось
+     * Запись выполняется в очереди I/O. Для ожидания и обработки ошибок используйте saveAsync().
      */
     public void save(){
         if (configLoader == null) return;
-        configLoader.saveConfig(this);
+        saveAsync().whenComplete((ignored, error) -> {
+            if (error != null) java.util.logging.Logger.getLogger(YamlConfig.class.getName())
+                    .log(java.util.logging.Level.SEVERE, "Failed to save " + getFileName(), error);
+        });
+    }
+
+    /** Completes after the snapshot captured by this call has been written to disk. */
+    public java.util.concurrent.CompletableFuture<Void> saveAsync() {
+        return configLoader == null ? java.util.concurrent.CompletableFuture.completedFuture(null)
+                : configLoader.saveConfigAsync(this);
+    }
+
+    /** Completes after file reading and application on the configured owning thread. */
+    public java.util.concurrent.CompletableFuture<Void> reloadAsync() {
+        return configLoader == null ? java.util.concurrent.CompletableFuture.completedFuture(null)
+                : configLoader.reloadConfigAsync(this);
     }
 
     /**
-     * Перечитывает файл и обновляет поля текущего экземпляра.
+     * Синхронный совместимый API: ждёт чтения файла и обновляет поля в вызывающем потоке.
+     * Для неблокирующего reload используйте reloadAsync(); не вызывайте join() в главном потоке.
      * Если загрузчик не назначен, ничего не делает.
      * При ошибке чтения или разбора YAML текущие значения остаются прежними.
      *

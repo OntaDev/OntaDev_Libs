@@ -73,11 +73,11 @@ public class YamlConfigLoaderTest {
         Assertions.assertTrue(generated.contains("# First line\n# Вторая строка\ncustom-name: default"));
         Assertions.assertTrue(generated.contains("# Section\nnested:"));
         Assertions.assertTrue(generated.contains("  # Nested value\n  count:"));
-        config.save();
+        config.saveAsync().join();
         Assertions.assertEquals(generated, Files.readString(file));
         String edited = generated.replace("# First line", "# User comment");
         Files.writeString(file, edited);
-        config.save();
+        config.saveAsync().join();
         Assertions.assertEquals(edited, Files.readString(file));
     }
 
@@ -90,9 +90,9 @@ public class YamlConfigLoaderTest {
         }
         Path file = dir.resolve("comment-resource.yml");
         Assertions.assertEquals(expected, Files.readString(file));
-        config.save();
+        config.saveAsync().join();
         Assertions.assertFalse(Files.readString(file).contains("Must not appear"));
-        new YamlConfigLoader(dir, null).loadFromClass(ResourceConfig.class).save();
+        new YamlConfigLoader(dir, null).loadFromClass(ResourceConfig.class).saveAsync().join();
         Assertions.assertFalse(Files.readString(file).contains("Must not appear"));
     }
 
@@ -114,7 +114,7 @@ public class YamlConfigLoaderTest {
         SampleConfig config = loader.loadFromClass(SampleConfig.class);
         config.setName("custom");
         config.setAmount(42);
-        config.save();
+        config.saveAsync().join();
 
         YamlConfigLoader freshLoader = new YamlConfigLoader(dir, null);
         SampleConfig reloaded = freshLoader.loadFromClass(SampleConfig.class);
@@ -132,7 +132,7 @@ public class YamlConfigLoaderTest {
 
         config.setName("new-value");
         config.setAmount(25);
-        config.save();
+        config.saveAsync().join();
 
         String saved = Files.readString(file);
         Assertions.assertTrue(saved.contains("# Main comment"));
