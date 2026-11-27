@@ -20,12 +20,15 @@ import org.jdbi.v3.core.Jdbi;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.File;
+
 public abstract class OntaDev_Template extends JavaPlugin {
 
     @Getter
     private PluginIoC pluginIoC;
 
     private PluginMetrics metrics;
+    private PluginData pluginData;
 
     protected static Logger log;
 
@@ -140,4 +143,17 @@ public abstract class OntaDev_Template extends JavaPlugin {
     }
 
     public abstract void onPluginEnable(PluginIoC pluginIoC);
+
+    /** @return файл, указанный загрузчиком плагина, обычно JAR */
+    public final File getPluginFile() {
+        return getFile();
+    }
+
+    /** @return дескриптор плагина, прочитанный Bukkit при загрузке */
+    public final synchronized PluginData getData() {
+        if (pluginData == null) {
+            pluginData = new PluginData(getDescription());
+        }
+        return pluginData;
+    }
 }
