@@ -7,6 +7,7 @@ import com.ontadev.libs.multiverse.model.BlockPosition;
 import com.ontadev.libs.multiverse.model.CuboidRegion;
 import com.ontadev.libs.multiverse.reset.ResetPlan;
 import com.ontadev.libs.multiverse.pool.WorldPoolService;
+import org.bukkit.Chunk;
 import org.bukkit.Server;
 import org.bukkit.block.Block;
 import org.bukkit.block.data.BlockData;
@@ -127,7 +128,12 @@ class BukkitWorldServiceTest {
         when(world.getUID()).thenReturn(id);
         when(server.getWorld(id)).thenReturn(world);
         when(server.unloadWorld(world, true)).thenReturn(true);
-        when(world.loadChunk(anyInt(), anyInt(), eq(true))).thenReturn(true);
+        var requests = new java.util.ArrayList<CompletableFuture<Chunk>>();
+        when(world.getChunkAtAsync(anyInt(), anyInt(), eq(true))).thenAnswer(call -> {
+            var chunk = new CompletableFuture<Chunk>();
+            requests.add(chunk);
+            return chunk;
+        });
         when(scheduler.runTaskTimer(eq(host), any(Runnable.class), eq(1L), eq(1L))).thenReturn(timer);
 
         var mainTasks = captureMainTasks(server, host);
@@ -140,13 +146,20 @@ class BukkitWorldServiceTest {
             ArgumentCaptor<Runnable> tick = ArgumentCaptor.forClass(Runnable.class);
             verify(scheduler).runTaskTimer(eq(host), tick.capture(), eq(1L), eq(1L));
             tick.getValue().run();
-            verify(world, times(4)).loadChunk(anyInt(), anyInt(), eq(true));
-            assertFalse(future.isDone());
             tick.getValue().run();
+            assertEquals(2, requests.size());
+            assertFalse(future.isDone());
+            Chunk loaded = mock(Chunk.class);
+            for (int i = 0; i < 8; i += 2) {
+                requests.get(i).complete(loaded);
+                requests.get(i + 1).complete(loaded);
+                tick.getValue().run();
+            }
+            assertTrue(future.isDone());
             assertDoesNotThrow(future::join);
-            verify(world, times(8)).loadChunk(anyInt(), anyInt(), eq(true));
-            verify(world).loadChunk(-2, -1, true);
-            verify(world).loadChunk(1, 0, true);
+            verify(world, times(8)).getChunkAtAsync(anyInt(), anyInt(), eq(true));
+            verify(world).getChunkAtAsync(-2, -1, true);
+            verify(world).getChunkAtAsync(1, 0, true);
             verify(timer).cancel();
         }
     }
@@ -167,7 +180,7 @@ class BukkitWorldServiceTest {
         when(world.getUID()).thenReturn(id);
         when(server.getWorld(id)).thenReturn(world);
         when(server.unloadWorld(world, true)).thenReturn(true);
-        when(world.loadChunk(anyInt(), anyInt(), eq(true))).thenReturn(true);
+        when(world.getChunkAtAsync(anyInt(), anyInt(), eq(true))).thenReturn(CompletableFuture.completedFuture(mock(Chunk.class)));
         when(scheduler.runTaskTimer(eq(host), any(Runnable.class), eq(1L), eq(1L))).thenReturn(timer);
         var mainTasks = captureMainTasks(server, host);
         var initialized = new AtomicBoolean();
@@ -177,7 +190,7 @@ class BukkitWorldServiceTest {
             var settings = WorldSettings.builder().name("arena").temporary(false).preloadRegion(region)
                     .initializer(loaded -> {
                         assertTrue(server.isPrimaryThread());
-                        verify(world, times(5)).loadChunk(anyInt(), anyInt(), eq(true));
+                        verify(world, times(5)).getChunkAtAsync(anyInt(), anyInt(), eq(true));
                         initialized.set(true);
                     }).build();
             var result = CompletableFuture.supplyAsync(() -> service.create(host, settings)).get(5, TimeUnit.SECONDS);
@@ -191,7 +204,7 @@ class BukkitWorldServiceTest {
             tick.getValue().run();
             assertFalse(result.isDone());
             assertFalse(initialized.get());
-            tick.getValue().run();
+            for (int i = 0; i < 3; i++) tick.getValue().run();
             assertTrue(initialized.get());
             assertEquals(WorldState.READY, result.get(5, TimeUnit.SECONDS).getState());
         }

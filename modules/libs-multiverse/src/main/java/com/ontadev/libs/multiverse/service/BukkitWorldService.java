@@ -16,6 +16,7 @@ import com.ontadev.libs.multiverse.schematic.Schematic;
 import com.ontadev.libs.multiverse.storage.WorldStorage;
 import com.ontadev.libs.util.MainThreadExecutor;
 import lombok.Getter;
+import org.bukkit.Chunk;
 import org.bukkit.GameRule;
 import org.bukkit.Server;
 import org.bukkit.World;
@@ -55,7 +56,7 @@ import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 public final class BukkitWorldService implements WorldService, WorldResetService, AutoCloseable, Listener {
-    private static final int CHUNKS_PER_TICK = 4;
+    private static final int MAX_PENDING_CHUNKS = 2;
     private static final int MAX_PRELOAD_CHUNKS = 4096;
     private static final int MAX_PRELOAD_JOBS = 32;
     private static final int MAX_BLOCKS_PER_TICK = 4096;
@@ -66,6 +67,7 @@ public final class BukkitWorldService implements WorldService, WorldResetService
     private final Map<ManagedWorld, CompletableFuture<Void>> resets = new HashMap<>();
     private BukkitTask blockTask;
     private final Map<ManagedWorld, Preload> preloads = new LinkedHashMap<>();
+    private final List<PendingChunk> pendingChunks = new ArrayList<>();
     private BukkitTask preloadTask;
     private final Plugin host;
     private final Server server;
@@ -168,12 +170,21 @@ public final class BukkitWorldService implements WorldService, WorldResetService
             cancelWorldWork(instance, "World owner disabled");
             if (instance.state == WorldState.IN_USE) instance.state = WorldState.READY;
             if (instance.settings.isTemporary() && instance.state != WorldState.DELETING) {
-                delete(instance).exceptionally(failure -> {
-                    host.getLogger().warning("Could not clean temporary world " + instance.getName() + ": " + failure.getMessage());
-                    return null;
-                });
+                cleanupDisabledWorld(instance);
             }
         }
+    }
+
+    private void cleanupDisabledWorld(ManagedWorld instance) {
+        if (pendingChunks.stream().anyMatch(chunk -> chunk.job.world == instance)) {
+            instance.cleanupAfterPreload = true;
+            return;
+        }
+        instance.cleanupAfterPreload = false;
+        delete(instance).exceptionally(failure -> {
+            host.getLogger().warning("Could not clean temporary world " + instance.getName() + ": " + failure.getMessage());
+            return null;
+        });
     }
 
     /** Переводит готовый мир в IN_USE. */
@@ -437,31 +448,51 @@ public final class BukkitWorldService implements WorldService, WorldResetService
     }
 
     private void tickPreloads() {
-        for (int budget = CHUNKS_PER_TICK; budget > 0 && !preloads.isEmpty(); budget--) {
-            Preload job = preloads.values().iterator().next();
-            if (job.result.isDone()) {
-                preloads.remove(job.world);
-                continue;
-            }
+        for (PendingChunk pending : List.copyOf(pendingChunks)) {
+            if (pending.future.isDone() && pendingChunks.remove(pending)) finishChunk(pending);
+        }
+        int available = MAX_PENDING_CHUNKS - pendingChunks.size();
+        for (int i = 0; i < available && !closed; i++) {
+            Preload job = preloads.values().stream().filter(preload -> !preload.exhausted).findFirst().orElse(null);
+            if (job == null) break;
             try {
-                World world = job.world.requireWorld();
-                if (!job.world.owner.isEnabled() || server.getWorld(world.getUID()) != world) {
-                    throw new IllegalStateException("World is no longer available");
-                }
-                if (!world.loadChunk(job.x, job.z, true)) throw new IllegalStateException("Chunk load failed");
-                if (!preloads.remove(job.world, job)) continue;
-                if (!job.result.isDone() && job.advance()) preloads.put(job.world, job);
-                else job.result.complete(null);
+                checkBlockWorld(job.world);
+                var future = job.world.requireWorld().getChunkAtAsync(job.x, job.z, true);
+                pendingChunks.add(new PendingChunk(job, future));
+                job.pending++;
+                job.exhausted = !job.advance();
+                if (preloads.remove(job.world, job)) preloads.put(job.world, job);
             } catch (RuntimeException failure) {
-                preloads.remove(job.world, job);
-                job.result.completeExceptionally(failure);
+                finishPreload(job, failure);
             }
         }
         stopIdlePreloadTask();
     }
 
+    private void finishChunk(PendingChunk pending) {
+        Preload job = pending.job;
+        job.pending--;
+        if (preloads.get(job.world) != job) {
+            if (job.world.cleanupAfterPreload) cleanupDisabledWorld(job.world);
+            return;
+        }
+        try {
+            checkBlockWorld(job.world);
+            if (pending.future.getNow(null) == null) throw new IllegalStateException("Chunk load failed");
+            if (job.exhausted && job.pending == 0) finishPreload(job, null);
+        } catch (RuntimeException failure) {
+            finishPreload(job, failure);
+        }
+    }
+
+    private void finishPreload(Preload job, Throwable failure) {
+        if (!preloads.remove(job.world, job)) return;
+        if (failure == null) job.result.complete(null);
+        else job.result.completeExceptionally(failure);
+    }
+
     private void stopIdlePreloadTask() {
-        if (preloads.isEmpty() && preloadTask != null) {
+        if (preloads.isEmpty() && (pendingChunks.isEmpty() || closed) && preloadTask != null) {
             preloadTask.cancel();
             preloadTask = null;
         }
@@ -579,11 +610,7 @@ public final class BukkitWorldService implements WorldService, WorldResetService
             boolean interrupted = result.isDone() || !instance.owner.isEnabled();
             result.completeExceptionally(failure);
             if (interrupted && !closed && instance.settings.isTemporary()) {
-                delete(instance).exceptionally(cleanupFailure -> {
-                    host.getLogger().warning("Could not clean interrupted world " + instance.getName() + ": "
-                            + cleanupFailure.getMessage());
-                    return null;
-                });
+                cleanupDisabledWorld(instance);
             }
         }
     }
@@ -862,6 +889,8 @@ public final class BukkitWorldService implements WorldService, WorldResetService
         for (ManagedWorld instance : List.copyOf(preloads.keySet())) {
             cancelPreload(instance, "WorldService closed");
         }
+        pendingChunks.clear();
+        stopIdlePreloadTask();
         deletions.forEach((instance, future) -> {
             instance.state = WorldState.FAILED;
             future.completeExceptionally(new IllegalStateException("WorldService closed during deletion"));
@@ -931,6 +960,16 @@ public final class BukkitWorldService implements WorldService, WorldResetService
         return name.toLowerCase(Locale.ROOT);
     }
 
+    private static final class PendingChunk {
+        private final Preload job;
+        private final CompletableFuture<Chunk> future;
+
+        private PendingChunk(Preload job, CompletableFuture<Chunk> future) {
+            this.job = job;
+            this.future = Objects.requireNonNull(future);
+        }
+    }
+
     private static final class Preload {
         private final ManagedWorld world;
         private final int minZ;
@@ -939,6 +978,8 @@ public final class BukkitWorldService implements WorldService, WorldResetService
         private final CompletableFuture<Void> result = new CompletableFuture<>();
         private int x;
         private int z;
+        private int pending;
+        private boolean exhausted;
 
         private Preload(ManagedWorld world, CuboidRegion region) {
             this.world = world;
@@ -973,6 +1014,7 @@ public final class BukkitWorldService implements WorldService, WorldResetService
         private volatile World world;
         private CompletableFuture<WorldInstance> creation;
         private boolean opening;
+        private boolean cleanupAfterPreload;
 
         private ManagedWorld(Plugin owner, WorldSettings settings) {
             this.owner = owner;

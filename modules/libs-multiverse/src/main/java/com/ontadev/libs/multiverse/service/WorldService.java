@@ -25,7 +25,7 @@ public interface WorldService {
     /** Удаляет временный мир и создаёт новый экземпляр с теми же настройками. */
     CompletableFuture<WorldInstance> recreate(WorldInstance instance);
 
-    /** Загружает чанки региона порциями, без установки тикетов удержания. */
+    /** Предзагружает чанки через Paper без установки тикетов удержания. */
     CompletableFuture<Void> preload(WorldInstance instance, CuboidRegion region);
     Optional<WorldInstance> get(UUID id);
     Optional<WorldInstance> get(String name);
