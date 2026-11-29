@@ -9,7 +9,7 @@ import com.ontadev.libs.ioc.annotation.stereotype.Service;
 import com.ontadev.libs.message.Message;
 import com.ontadev.libs.message.MessageParser;
 import io.papermc.paper.event.player.AsyncChatEvent;
-import org.bukkit.Bukkit;
+import com.ontadev.libs.util.MainThreadExecutor;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
@@ -31,11 +31,11 @@ public class ChatInputService implements Listener {
     private static final Message DEFAULT_INVALID_NUMBER = new Message("<red>Нужно ввести число. Напиши число ещё раз, либо \"отмена\".");
     private static final String CANCEL_WORD = "отмена";
 
-    private final Plugin plugin;
+    private final MainThreadExecutor mainThread;
     private final Map<UUID, PendingInput> pending = new ConcurrentHashMap<>();
 
     public ChatInputService(Plugin plugin) {
-        this.plugin = plugin;
+        this.mainThread = new MainThreadExecutor(plugin);
     }
 
     public boolean isAwaiting(Player player) {
@@ -83,7 +83,7 @@ public class ChatInputService implements Listener {
         event.setCancelled(true);
         String message = MessageParser.PLAIN.serialize(event.message());
 
-        Bukkit.getScheduler().runTask(plugin, () -> {
+        mainThread.executeDeferred(() -> {
             if (!pending.remove(player.getUniqueId(), input)) return;
 
             if (message.equalsIgnoreCase("cancel") || message.equalsIgnoreCase(CANCEL_WORD)) {

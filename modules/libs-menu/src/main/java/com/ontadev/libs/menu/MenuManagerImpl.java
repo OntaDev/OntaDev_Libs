@@ -11,6 +11,7 @@ import com.ontadev.libs.menu.task.MenuTask;
 import com.ontadev.libs.menu.task.MenuTaskState;
 import com.ontadev.libs.player.PlayerResolver;
 import com.ontadev.libs.player.PlayerSnapshot;
+import com.ontadev.libs.util.MainThreadExecutor;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 import org.bukkit.Bukkit;
@@ -24,7 +25,6 @@ import org.bukkit.event.player.PlayerDropItemEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
-import org.bukkit.plugin.IllegalPluginAccessException;
 import org.bukkit.plugin.Plugin;
 
 import java.util.*;
@@ -39,7 +39,7 @@ public class MenuManagerImpl implements MenuManager, Listener {
 
     private final PriorityQueue<MenuTaskState> queue = new PriorityQueue<>(Comparator.comparingLong(MenuTaskState::getNextRun));
 
-    private final Plugin plugin;
+    private final MainThreadExecutor mainThread;
     private final PlayerResolver playerResolver;
 
     private final Map<String, AbstractMenu> menus = new ConcurrentHashMap<>();
@@ -49,7 +49,7 @@ public class MenuManagerImpl implements MenuManager, Listener {
     private final Map<UUID, Long> openTickets = new ConcurrentHashMap<>();
 
     public MenuManagerImpl(Plugin plugin, PlayerResolver playerResolver) {
-        this.plugin = plugin;
+        this.mainThread = new MainThreadExecutor(plugin);
         this.playerResolver = playerResolver;
 
         Bukkit.getScheduler().runTaskTimer(plugin, this::tick, 1L, 1L);
@@ -321,29 +321,10 @@ public class MenuManagerImpl implements MenuManager, Listener {
     }
 
     private CompletableFuture<Void> runSyncAsync(Runnable task) {
-        CompletableFuture<Void> future = new CompletableFuture<>();
-
-        Runnable wrapped = () -> {
-            try {
-                task.run();
-                future.complete(null);
-            } catch (Throwable t) {
-                future.completeExceptionally(t);
-            }
-        };
-
-        if (Bukkit.isPrimaryThread()) {
-            wrapped.run();
-            return future;
-        }
-
-        try {
-            Bukkit.getScheduler().runTask(plugin, wrapped);
-        } catch (IllegalPluginAccessException e) {
-            future.completeExceptionally(e);
-        }
-
-        return future;
+        return mainThread.submit(() -> {
+            task.run();
+            return null;
+        });
     }
 
     private void tick() {

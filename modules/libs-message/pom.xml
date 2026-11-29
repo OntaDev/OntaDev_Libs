@@ -7,13 +7,17 @@
     <parent>
         <groupId>com.ontadev</groupId>
         <artifactId>libs-parent</artifactId>
-        <version>0.2.13</version>
+        <version>0.2.14</version>
         <relativePath>../../pom.xml</relativePath>
     </parent>
 
     <artifactId>libs-message</artifactId>
 
     <dependencies>
+        <dependency>
+            <groupId>com.ontadev</groupId>
+            <artifactId>libs-core</artifactId>
+        </dependency>
         <dependency>
             <groupId>com.destroystokyo.paper</groupId>
             <artifactId>paper-api</artifactId>

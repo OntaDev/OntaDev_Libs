@@ -4,7 +4,7 @@
 
 package com.ontadev.libs.message;
 
-import org.bukkit.Bukkit;
+import com.ontadev.libs.util.MainThreadExecutor;
 import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.NotNull;
 
@@ -14,20 +14,16 @@ import org.jetbrains.annotations.NotNull;
  */
 public final class MessageDispatcher {
 
-    private static Plugin plugin;
+    private static volatile MainThreadExecutor executor;
 
     private MessageDispatcher() {
     }
 
     public static void load(@NotNull Plugin plugin) {
-        MessageDispatcher.plugin = plugin;
+        executor = new MainThreadExecutor(plugin);
     }
 
     public static void runOnMain(@NotNull Runnable task) {
-        if (Bukkit.isPrimaryThread()) {
-            task.run();
-        } else {
-            Bukkit.getScheduler().runTask(plugin, task);
-        }
+        executor.execute(task);
     }
 }

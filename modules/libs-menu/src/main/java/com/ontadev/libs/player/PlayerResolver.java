@@ -4,7 +4,7 @@
 
 package com.ontadev.libs.player;
 
-import lombok.RequiredArgsConstructor;
+import com.ontadev.libs.util.MainThreadExecutor;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -12,9 +12,12 @@ import org.jetbrains.annotations.NotNull;
 
 import java.util.concurrent.CompletableFuture;
 
-@RequiredArgsConstructor
 public class PlayerResolver {
-    private final JavaPlugin plugin;
+    private final MainThreadExecutor executor;
+
+    public PlayerResolver(JavaPlugin plugin) {
+        executor = new MainThreadExecutor(plugin);
+    }
 
     public PlayerSnapshot getPlayerSnapshot(@NotNull Player player) {
         return new PlayerSnapshot(
@@ -23,22 +26,7 @@ public class PlayerResolver {
         );
     }
 
-
-    public CompletableFuture<Player> getPlayer(PlayerSnapshot snapshot){
-        if (Bukkit.isPrimaryThread()){
-            return CompletableFuture.completedFuture(
-                    Bukkit.getPlayer(snapshot.uuid())
-            );
-        }
-
-        CompletableFuture<Player> future = new CompletableFuture<>();
-
-        Bukkit.getScheduler().runTask(plugin, ()->{
-            future.complete(
-                    Bukkit.getPlayer(snapshot.uuid())
-            );
-        });
-
-        return future;
+    public CompletableFuture<Player> getPlayer(PlayerSnapshot snapshot) {
+        return executor.submit(() -> Bukkit.getPlayer(snapshot.uuid()));
     }
 }

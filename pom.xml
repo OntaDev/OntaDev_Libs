@@ -18,6 +18,7 @@
         <module>modules/libs-menu</module>
         <module>modules/libs-config</module>
         <module>modules/libs-orm</module>
+        <module>modules/libs-multiverse</module>
         <module>modules/libs</module>
     </modules>
 
@@ -233,6 +234,11 @@
             <dependency>
                 <groupId>com.ontadev</groupId>
                 <artifactId>libs-orm</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.ontadev</groupId>
+                <artifactId>libs-multiverse</artifactId>
                 <version>${project.version}</version>
             </dependency>
         </dependencies>

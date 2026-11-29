@@ -6,6 +6,12 @@ package com.ontadev.libs.plugin;
 import com.comphenix.protocol.ProtocolLibrary;
 import com.comphenix.protocol.ProtocolManager;
 import com.ontadev.libs.metrics.PluginMetrics;
+import com.ontadev.libs.multiverse.pool.BukkitWorldPoolService;
+import com.ontadev.libs.multiverse.pool.WorldPoolService;
+import com.ontadev.libs.multiverse.reset.WorldResetService;
+import com.ontadev.libs.multiverse.schematic.SchematicService;
+import com.ontadev.libs.multiverse.service.BukkitWorldService;
+import com.ontadev.libs.multiverse.service.WorldService;
 import com.ontadev.libs.service.AddonProvider;
 import net.luckperms.api.LuckPerms;
 import com.ontadev.libs.config.SettingsConfig;
@@ -31,6 +37,10 @@ public final class OntaDev_Libs extends OntaDev_Template {
 
     @Getter
     private static AddonProvider addonProvider;
+
+    private BukkitWorldService worldService;
+    private BukkitWorldPoolService worldPools;
+    private SchematicService schematicService;
 
     public static MenuManager defaultMenuManager;
     public static PlayerResolver playerResolver;
@@ -62,11 +72,33 @@ public final class OntaDev_Libs extends OntaDev_Template {
         createDefaultMenuManager();
         registerMenuManager();
 
+        schematicService = new SchematicService();
+        worldService = new BukkitWorldService(this);
+        worldService.registerLifecycle();
+        worldPools = new BukkitWorldPoolService(this, worldService);
+        worldService.registerPoolService(worldPools);
         super.onEnable();
     }
 
     @Override
+    public void onDisable() {
+        try {
+            super.onDisable();
+        } finally {
+            if (schematicService != null) schematicService.close();
+            if (worldPools != null) worldPools.close();
+            if (worldService != null) worldService.close();
+        }
+    }
+
+    @Override
     protected void registerAddons(AddonProvider addons) {
+        if (worldService != null) {
+            addons.registerAddon(() -> worldService, WorldService.class, true);
+            addons.registerAddon(() -> worldService, WorldResetService.class, true);
+            addons.registerAddon(() -> worldPools, WorldPoolService.class, true);
+            addons.registerAddon(() -> schematicService, SchematicService.class, true);
+        }
         addons.registerAddon(LuckPerms.class, "LuckPerms", true);
         if (getServer().getPluginManager().isPluginEnabled("ProtocolLib")) {
             addons.registerAddon(ProtocolLibrary::getProtocolManager, ProtocolManager.class, false);

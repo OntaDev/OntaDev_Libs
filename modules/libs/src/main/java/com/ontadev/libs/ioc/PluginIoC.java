@@ -14,6 +14,8 @@ import com.ontadev.libs.serialization.adapters.ComponentAdapter;
 import com.ontadev.libs.serialization.adapters.EnumSetAdapter;
 import com.ontadev.libs.serialization.adapters.MessageAdapter;
 import com.ontadev.libs.util.AnnotationScanner;
+import com.ontadev.libs.util.AsyncThreadExecutor;
+import com.ontadev.libs.util.MainThreadExecutor;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 import net.kyori.adventure.text.Component;
@@ -107,6 +109,8 @@ public class PluginIoC {
         registerInstance(JavaPlugin.class, plugin);
         registerInstance(Plugin.class, plugin);
         registerInstance(Server.class, plugin.getServer());
+        registerInstance(MainThreadExecutor.class, new MainThreadExecutor(plugin));
+        registerInstance(AsyncThreadExecutor.class, new AsyncThreadExecutor(plugin));
         registerInstance(IoCContainer.class, container);
         registerInstance(PluginIoC.class, this);
     }
@@ -121,10 +125,10 @@ public class PluginIoC {
     }
 
     private YamlConfigLoader createConfigLoader(Map<Class<?>, Object> adapters) {
+        MainThreadExecutor executor = container.getIfExists(MainThreadExecutor.class);
         YamlConfigLoader loader = new YamlConfigLoader(plugin.getDataFolder().toPath(), adapters, task -> {
             if (!plugin.isEnabled()) throw new java.util.concurrent.RejectedExecutionException("Plugin is disabled");
-            if (org.bukkit.Bukkit.isPrimaryThread()) task.run();
-            else plugin.getServer().getScheduler().runTask(plugin, task);
+            executor.execute(task);
         });
 
         registerInstance(YamlConfigLoader.class, loader);
