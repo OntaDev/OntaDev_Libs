@@ -1,7 +1,7 @@
 <!--suppress ALL -->
 # OntaDev_Libs
 
-Библиотека для Paper/Bukkit-плагинов: DI-контейнер с автосканированием, ORM на JDBI с поддержкой 4 диалектов, система меню с анимацией через задачи, сообщения на MiniMessage, YAML-конфиги.
+Библиотека для Paper/Bukkit-плагинов: DI-контейнер с автосканированием, ORM на JDBI с поддержкой 4 диалектов, система меню с анимацией через задачи, сообщения на MiniMessage, YAML-конфиги и управление временными мирами.
 
 Распространяется как отдельный Bukkit-плагин, а не как обычная Maven-библиотека - остальные плагины подключаются к нему как к рантайм-зависимости и получают DI, ORM и меню через общий `PluginIoC`.
 
@@ -151,6 +151,66 @@ public class ReportGenerator {
 ```java
 MyService service = pluginIoC.get(MyService.class);
 ```
+
+## Миры и схематики
+
+Модуль `libs-multiverse` входит в серверный JAR. Для предзагрузки чанков он использует API Paper. Полный цикл проверен на Paper 1.16.5 build 794. Устанавливать Multiverse-Core не требуется.
+
+Плагины на `OntaDev_Template` могут получить через IoC четыре сервиса:
+
+| Сервис | Назначение |
+| --- | --- |
+| `WorldService` | Создание, загрузка, выгрузка, предзагрузка чанков и удаление управляемых миров |
+| `SchematicService` | Фоновая загрузка и кеширование Sponge `.schem` v2/v3 |
+| `WorldResetService` | Снимки регионов и восстановление блоков по тикам |
+| `WorldPoolService` | Резерв готовых миров, очередь аренды и повторная выдача после восстановления |
+
+### Создание мира
+
+Пример использует сервисы из IoC и экземпляр плагина `plugin`:
+
+```java
+CompletableFuture<WorldInstance> creation = schematics.load(path)
+        .thenCompose(schematic -> worlds.create(plugin, WorldSettings.builder()
+                .name("arena_1")
+                .temporary(true)
+                .schematic(schematic)
+                .offset(new BlockPosition(0, 64, 0))
+                .build()));
+```
+
+Без схематики и пользовательского генератора создаётся пустой мир. `offset` задаёт минимальный угол схематики в мире. Чтобы применить смещение из файла относительно точки вставки, вычислите угол через `schematic.minimumAt(anchor)`. Методы `toLocal(location, minimum)` и `toWorld(position, minimum)` переводят координаты между схемой и миром.
+
+`create()` можно вызвать из любого потока. Подготовка каталога выполняется в фоне, создание мира и `initializer` выполняются в основном потоке. Если задан `preloadRegion`, предзагружается этот регион. Для мира со схемой по умолчанию используются её границы. Предзагрузка использует до двух одновременных запросов Paper на весь сервис. Будущее завершается после предзагрузки и `initializer`, когда мир в состоянии `READY`.
+
+Остальные операции с мирами и пулами вызывайте в основном потоке. Для переноса продолжения используйте `thenAcceptAsync(action, mainThreadExecutor)`. В основном потоке не ждите `Future` через `join()` или `get()`.
+
+### Пул арен
+
+Пример с готовой `schematic` и снимком `floorSnapshot`, снятым через `WorldResetService.snapshot()` по координатам игровой площадки:
+
+```java
+WorldPool pool = pools.create(plugin, WorldPoolSettings.builder()
+        .id("spleef")
+        .minReady(2)
+        .maxWorlds(4)
+        .maxConcurrentCreations(1)
+        .worldFactory(index -> WorldSettings.builder()
+                .name("myplugin_spleef_" + index)
+                .schematic(schematic)
+                .offset(new BlockPosition(0, 64, 0))
+                .build())
+        .resetPlan(ResetPlan.builder().region(floorSnapshot).build())
+        .build());
+
+CompletableFuture<WorldLease> request = pool.acquire(Duration.ofSeconds(30));
+```
+
+Используйте уникальные имена миров. Снимок хранит блоки в координатах мира, поэтому площадка во всех экземплярах должна размещаться одинаково. Выведите игроков перед `lease.release()` или `lease.discard()`. При успешном восстановлении мир возвращается в пул. `discard()` отправляет мир на удаление.
+
+Импорт схем поддерживает обычные блоки. Файлы с данными сущностей или блочных сущностей отклоняются. Снимки учитывают воздух, а восстановление записывает отличающиеся состояния без физики. NBT блоков в снимок не входит.
+
+`WorldService.deleteAll(plugin)` сначала закрывает пулы владельца и ждёт возврата аренд, затем удаляет временные миры. При отключении владельца активное создание прерывается. Перед выгрузкой сервис ждёт уже запущенные запросы чанков. При старте сервер очищает незагруженные каталоги с маркерами временных миров.
 
 ## ORM
 
