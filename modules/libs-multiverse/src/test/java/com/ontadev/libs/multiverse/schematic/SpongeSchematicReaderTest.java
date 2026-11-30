@@ -10,7 +10,6 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Optional;
 import java.util.zip.GZIPOutputStream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -20,32 +19,51 @@ class SpongeSchematicReaderTest {
     @TempDir Path directory;
 
     @Test
-    void readsBothVersionsAndConvertsNegativeWorldCoordinates() throws IOException {
-        for (int version : new int[]{2, 3}) {
+    void readsBlockPaletteAndDataVersionFromBothFormats() throws IOException {
+        for (int version = 2; version <= 3; version++) {
             Schematic schematic = new SpongeSchematicReader().read(write(version, new byte[]{0, 1}));
-            assertEquals(2586, schematic.getDataVersion());
-            assertEquals("minecraft:stone", schematic.getBlockState(1, 0, 0));
 
-            World world = mock(World.class);
-            Location minimum = schematic.minimumAt(new Location(world, -16, 64, -2));
-            assertEquals(new Location(world, -17, 64, -2), minimum);
-            Location location = new Location(world, -15.2, 64, -1.1);
-            assertEquals(Optional.of(new BlockPosition(1, 0, 0)), schematic.toLocal(location, minimum));
-            assertEquals(new Location(world, -16, 64, -2), schematic.toWorld(new BlockPosition(1, 0, 0), minimum));
-            assertTrue(schematic.toLocal(new Location(world, -15, 64, -2), minimum).isEmpty());
-            assertTrue(schematic.toLocal(new Location(mock(World.class), -16, 64, -2), minimum).isEmpty());
+            assertEquals(2586, schematic.getDataVersion(), "Sponge version " + version);
+            assertEquals("minecraft:stone", schematic.getBlockState(1, 0, 0), "Sponge version " + version);
         }
     }
 
     @Test
-    void sharesCachedModelAndPreservesItAfterFailedReload() throws Exception {
+    void convertsLocationsUsingTheSchematicOffset() throws IOException {
+        Schematic schematic = new SpongeSchematicReader().read(write(3, new byte[]{0, 1}));
+        World world = mock(World.class);
+        Location anchor = new Location(world, -16, 64, -2);
+        Location block = new Location(world, -15.2, 64, -1.1);
+
+        Location minimum = schematic.minimumAt(anchor);
+        BlockPosition local = schematic.toLocal(block, minimum).orElseThrow();
+
+        assertEquals(new Location(world, -17, 64, -2), minimum);
+        assertEquals(new BlockPosition(1, 0, 0), local);
+        assertEquals(new Location(world, -16, 64, -2), schematic.toWorld(local, minimum));
+        assertTrue(schematic.toLocal(new Location(world, -15, 64, -2), minimum).isEmpty());
+        assertTrue(schematic.toLocal(new Location(mock(World.class), -16, 64, -2), minimum).isEmpty());
+    }
+
+    @Test
+    void reusesCachedSchematic() throws Exception {
         Path file = write(3, new byte[]{0, 1});
         try (SchematicService service = new SchematicService()) {
-            Schematic schematic = service.load(file).get();
-            assertSame(schematic, service.load(file).get());
+            Schematic first = service.load(file).get();
+
+            assertSame(first, service.load(file).get());
+        }
+    }
+
+    @Test
+    void preservesCachedSchematicAfterFailedReload() throws Exception {
+        Path file = write(3, new byte[]{0, 1});
+        try (SchematicService service = new SchematicService()) {
+            Schematic original = service.load(file).get();
             write(3, new byte[]{0, (byte) 128});
+
             assertThrows(java.util.concurrent.ExecutionException.class, () -> service.reload(file).get());
-            assertSame(schematic, service.load(file).get());
+            assertSame(original, service.load(file).get());
         }
     }
 

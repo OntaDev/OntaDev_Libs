@@ -56,27 +56,36 @@ class BukkitWorldPoolTest {
         verify(worlds, times(1)).resetLeased(instance, plan);
         verify(worlds, times(2)).markLeased(instance);
 
+    }
+
+    @Test
+    void shutdownWaitsForActiveLeaseBeforeDeletingWorld() {
+        var pool = pool(0, 1);
+        WorldInstance instance = world();
+        when(worlds.create(eq(owner), any())).thenReturn(CompletableFuture.completedFuture(instance));
+        when(worlds.delete(instance)).thenReturn(CompletableFuture.completedFuture(null));
+        var request = pool.acquire();
+        pool.tick();
+        var activeLease = request.join();
+
         var shutdown = pool.shutdown();
         assertFalse(shutdown.isDone());
-        when(worlds.delete(instance)).thenReturn(CompletableFuture.completedFuture(null));
-        newLease.release().join();
+        activeLease.release().join();
         assertDoesNotThrow(shutdown::join);
         verify(worlds).delete(instance);
         assertEquals(0, pool.getStats().getTotal());
     }
 
     @Test
-    void honorsCreationLimitAndExpiresQueuedRequests() {
+    void honorsConcurrentCreationAndTotalWorldLimits() {
         var pool = pool(0, 2);
         var first = new CompletableFuture<WorldInstance>();
         var second = new CompletableFuture<WorldInstance>();
         when(worlds.create(eq(owner), any())).thenReturn(first).thenReturn(second);
-        var expired = pool.acquire(Duration.ofNanos(1));
         var one = pool.acquire();
         var two = pool.acquire();
         var three = pool.acquire();
         pool.tick();
-        assertInstanceOf(TimeoutException.class, assertThrows(CompletionException.class, expired::join).getCause());
         pool.tick();
         verify(worlds, times(1)).create(eq(owner), any());
 
@@ -90,6 +99,18 @@ class BukkitWorldPoolTest {
         verify(worlds, times(2)).create(eq(owner), any());
         assertEquals(2, pool.getStats().getInUse());
         assertEquals(1, pool.getStats().getWaiting());
+    }
+
+    @Test
+    void expiresQueuedRequest() {
+        var pool = pool(0, 1);
+        var request = pool.acquire(Duration.ofNanos(1));
+
+        pool.tick();
+
+        var failure = assertThrows(CompletionException.class, request::join);
+        assertInstanceOf(TimeoutException.class, failure.getCause());
+        assertEquals(0, pool.getStats().getWaiting());
     }
 
     @Test

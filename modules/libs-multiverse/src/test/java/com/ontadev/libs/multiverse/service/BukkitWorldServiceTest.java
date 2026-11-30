@@ -17,12 +17,15 @@ import org.mockito.ArgumentCaptor;
 import org.bukkit.World;
 import org.bukkit.WorldCreator;
 import org.bukkit.entity.Player;
+import org.bukkit.event.server.PluginDisableEvent;
 import org.bukkit.plugin.Plugin;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -37,71 +40,78 @@ import static org.mockito.Mockito.*;
 class BukkitWorldServiceTest {
     @TempDir Path root;
 
-    private LinkedBlockingQueue<Runnable> captureMainTasks(Server server, Plugin host) {
-        Thread main = Thread.currentThread();
-        when(server.isPrimaryThread()).thenAnswer(call -> Thread.currentThread() == main);
-        BukkitScheduler scheduler = server.getScheduler();
-        if (scheduler == null) {
-            scheduler = mock(BukkitScheduler.class);
-            when(server.getScheduler()).thenReturn(scheduler);
-        }
-        var tasks = new LinkedBlockingQueue<Runnable>();
+    private final Server server = mock(Server.class);
+    private final Plugin host = mock(Plugin.class);
+    private final BukkitScheduler scheduler = mock(BukkitScheduler.class);
+    private final BukkitTask timer = mock(BukkitTask.class);
+    private final LinkedBlockingQueue<Runnable> mainTasks = new LinkedBlockingQueue<>();
+
+    @BeforeEach
+    void configureServer() {
+        Thread mainThread = Thread.currentThread();
+        when(host.getServer()).thenReturn(server);
+        when(host.isEnabled()).thenReturn(true);
+        when(server.isPrimaryThread()).thenAnswer(call -> Thread.currentThread() == mainThread);
+        when(server.getWorldContainer()).thenReturn(root.toFile());
+        when(server.getScheduler()).thenReturn(scheduler);
+        when(scheduler.runTaskTimer(eq(host), any(Runnable.class), eq(1L), eq(1L))).thenReturn(timer);
         when(scheduler.runTask(eq(host), any(Runnable.class))).thenAnswer(call -> {
-            tasks.add(call.getArgument(1));
+            mainTasks.add(call.getArgument(1));
             return mock(BukkitTask.class);
         });
-        return tasks;
     }
 
-    private void runMainTask(LinkedBlockingQueue<Runnable> tasks) throws InterruptedException {
-        Runnable task = tasks.poll(5, TimeUnit.SECONDS);
+    private World mockLoadedWorld() {
+        World world = mock(World.class);
+        UUID id = UUID.randomUUID();
+        when(world.getUID()).thenReturn(id);
+        when(server.getWorld(id)).thenReturn(world);
+        return world;
+    }
+
+    private void runMainTask() throws InterruptedException {
+        Runnable task = mainTasks.poll(5, TimeUnit.SECONDS);
         assertNotNull(task, "Expected a scheduled main-thread task");
         task.run();
     }
 
+    private Runnable captureTick() {
+        ArgumentCaptor<Runnable> tick = ArgumentCaptor.forClass(Runnable.class);
+        verify(scheduler).runTaskTimer(eq(host), tick.capture(), eq(1L), eq(1L));
+        return tick.getValue();
+    }
+
     @Test
     void deleteAllWaitsForPoolsAndPreservesPermanentWorlds() throws InterruptedException {
-        Server server = mock(Server.class);
-        Plugin owner = mock(Plugin.class);
-        World temporary = mock(World.class);
-        World permanent = mock(World.class);
-        UUID temporaryId = UUID.randomUUID();
-        UUID permanentId = UUID.randomUUID();
-        when(owner.getServer()).thenReturn(server);
-        when(owner.isEnabled()).thenReturn(true);
-        when(server.getWorldContainer()).thenReturn(root.toFile());
+        World temporary = mockLoadedWorld();
+        World permanent = mockLoadedWorld();
         when(server.createWorld(any(WorldCreator.class))).thenReturn(temporary).thenReturn(permanent);
-        when(temporary.getUID()).thenReturn(temporaryId);
-        when(permanent.getUID()).thenReturn(permanentId);
-        when(server.getWorld(temporaryId)).thenReturn(temporary);
-        when(server.getWorld(permanentId)).thenReturn(permanent);
         when(server.unloadWorld(temporary, false)).thenReturn(true);
         when(server.unloadWorld(permanent, true)).thenReturn(true);
-        var mainTasks = captureMainTasks(server, owner);
         var pools = mock(WorldPoolService.class);
         var poolShutdown = new CompletableFuture<Void>();
-        when(pools.deleteAll(owner)).thenReturn(poolShutdown);
+        when(pools.deleteAll(host)).thenReturn(poolShutdown);
 
-        try (BukkitWorldService service = new BukkitWorldService(owner)) {
+        try (BukkitWorldService service = new BukkitWorldService(host)) {
             service.registerPoolService(pools);
-            var pending = service.create(owner, WorldSettings.builder().name("temporary").build());
-            runMainTask(mainTasks);
+            var pending = service.create(host, WorldSettings.builder().name("temporary").build());
+            runMainTask();
             pending.join();
-            var permanentCreation = service.create(owner,
+            var permanentCreation = service.create(host,
                     WorldSettings.builder().name("permanent").temporary(false).build());
-            runMainTask(mainTasks);
+            runMainTask();
             var permanentInstance = permanentCreation.join();
 
-            var deletion = service.deleteAll(owner);
-            var concurrentDeletion = service.deleteAll(owner);
-            verify(pools).deleteAll(owner);
+            var deletion = service.deleteAll(host);
+            var concurrentDeletion = service.deleteAll(host);
+            verify(pools).deleteAll(host);
             verify(server, never()).unloadWorld(temporary, false);
             assertFalse(deletion.isDone());
             assertThrows(CompletionException.class, () ->
-                    service.create(owner, WorldSettings.builder().name("during_cleanup").build()).join());
+                    service.create(host, WorldSettings.builder().name("during_cleanup").build()).join());
 
             poolShutdown.complete(null);
-            runMainTask(mainTasks);
+            runMainTask();
             deletion.join();
             concurrentDeletion.join();
             assertSame(permanentInstance, service.get("permanent").orElseThrow());
@@ -113,47 +123,32 @@ class BukkitWorldServiceTest {
 
     @Test
     void preloadsNegativeRegionAcrossTicksAndStopsTimer() throws InterruptedException {
-        Server server = mock(Server.class);
-        Plugin host = mock(Plugin.class);
-        World world = mock(World.class);
-        BukkitScheduler scheduler = mock(BukkitScheduler.class);
-        BukkitTask timer = mock(BukkitTask.class);
-        UUID id = UUID.randomUUID();
-        when(host.getServer()).thenReturn(server);
-        when(host.isEnabled()).thenReturn(true);
-        when(server.isPrimaryThread()).thenReturn(true);
-        when(server.getWorldContainer()).thenReturn(root.toFile());
-        when(server.getScheduler()).thenReturn(scheduler);
+        World world = mockLoadedWorld();
         when(server.createWorld(any(WorldCreator.class))).thenReturn(world);
-        when(world.getUID()).thenReturn(id);
-        when(server.getWorld(id)).thenReturn(world);
         when(server.unloadWorld(world, true)).thenReturn(true);
-        var requests = new java.util.ArrayList<CompletableFuture<Chunk>>();
+        var requests = new ArrayList<CompletableFuture<Chunk>>();
         when(world.getChunkAtAsync(anyInt(), anyInt(), eq(true))).thenAnswer(call -> {
             var chunk = new CompletableFuture<Chunk>();
             requests.add(chunk);
             return chunk;
         });
-        when(scheduler.runTaskTimer(eq(host), any(Runnable.class), eq(1L), eq(1L))).thenReturn(timer);
 
-        var mainTasks = captureMainTasks(server, host);
         try (BukkitWorldService service = new BukkitWorldService(host)) {
             var creation = service.create(host, WorldSettings.builder().name("arena").temporary(false).build());
-            runMainTask(mainTasks);
+            runMainTask();
             WorldInstance instance = creation.join();
             var future = service.preload(instance,
                     new CuboidRegion(new BlockPosition(-17, 0, -1), new BlockPosition(16, 0, 0)));
-            ArgumentCaptor<Runnable> tick = ArgumentCaptor.forClass(Runnable.class);
-            verify(scheduler).runTaskTimer(eq(host), tick.capture(), eq(1L), eq(1L));
-            tick.getValue().run();
-            tick.getValue().run();
+            Runnable tick = captureTick();
+            tick.run();
+            tick.run();
             assertEquals(2, requests.size());
             assertFalse(future.isDone());
             Chunk loaded = mock(Chunk.class);
             for (int i = 0; i < 8; i += 2) {
                 requests.get(i).complete(loaded);
                 requests.get(i + 1).complete(loaded);
-                tick.getValue().run();
+                tick.run();
             }
             assertTrue(future.isDone());
             assertDoesNotThrow(future::join);
@@ -165,24 +160,61 @@ class BukkitWorldServiceTest {
     }
 
     @Test
-    void createFromWorkerWaitsForPreloadAndInitializer() throws Exception {
-        Server server = mock(Server.class);
-        Plugin host = mock(Plugin.class);
-        World world = mock(World.class);
-        BukkitScheduler scheduler = mock(BukkitScheduler.class);
-        BukkitTask timer = mock(BukkitTask.class);
-        UUID id = UUID.randomUUID();
-        when(host.getServer()).thenReturn(server);
-        when(host.isEnabled()).thenReturn(true);
-        when(server.getWorldContainer()).thenReturn(root.toFile());
-        when(server.getScheduler()).thenReturn(scheduler);
+    void disablingOwnerWaitsForOutstandingChunksBeforeUnloading() throws InterruptedException {
+        Plugin owner = mock(Plugin.class);
+        World world = mockLoadedWorld();
+        when(owner.isEnabled()).thenReturn(true);
         when(server.createWorld(any(WorldCreator.class))).thenReturn(world);
-        when(world.getUID()).thenReturn(id);
-        when(server.getWorld(id)).thenReturn(world);
+        when(server.unloadWorld(world, false)).thenReturn(true);
+        var first = new CompletableFuture<Chunk>();
+        var second = new CompletableFuture<Chunk>();
+        when(world.getChunkAtAsync(0, 0, true)).thenReturn(first);
+        when(world.getChunkAtAsync(1, 0, true)).thenReturn(second);
+        var initialized = new AtomicBoolean();
+
+        try (BukkitWorldService service = new BukkitWorldService(host)) {
+            var region = new CuboidRegion(new BlockPosition(0, 64, 0), new BlockPosition(32, 64, 0));
+            var creation = service.create(owner, WorldSettings.builder().name("arena").preloadRegion(region)
+                    .initializer(loaded -> initialized.set(true)).build());
+            runMainTask();
+            var instance = service.get("arena").orElseThrow();
+            Runnable tick = captureTick();
+            tick.run();
+            verify(world).getChunkAtAsync(0, 0, true);
+            verify(world).getChunkAtAsync(1, 0, true);
+
+            when(owner.isEnabled()).thenReturn(false);
+            PluginDisableEvent event = mock(PluginDisableEvent.class);
+            when(event.getPlugin()).thenReturn(owner);
+            service.onOwnerDisable(event);
+            assertTrue(creation.isCompletedExceptionally());
+            assertEquals(WorldState.FAILED, instance.getState());
+            assertFalse(initialized.get());
+            assertTrue(Files.isDirectory(root.resolve("arena")));
+            verify(server, never()).unloadWorld(world, false);
+
+            first.complete(mock(Chunk.class));
+            tick.run();
+            verify(server, never()).unloadWorld(world, false);
+
+            second.completeExceptionally(new IllegalStateException("Chunk request failed"));
+            tick.run();
+            verify(server).unloadWorld(world, false);
+            verify(world, never()).getChunkAtAsync(2, 0, true);
+            runMainTask();
+            assertEquals(WorldState.DELETED, instance.getState());
+            assertTrue(service.get("arena").isEmpty());
+            assertFalse(Files.exists(root.resolve("arena")));
+            assertFalse(initialized.get());
+        }
+    }
+
+    @Test
+    void createFromWorkerWaitsForPreloadAndInitializer() throws Exception {
+        World world = mockLoadedWorld();
+        when(server.createWorld(any(WorldCreator.class))).thenReturn(world);
         when(server.unloadWorld(world, true)).thenReturn(true);
         when(world.getChunkAtAsync(anyInt(), anyInt(), eq(true))).thenReturn(CompletableFuture.completedFuture(mock(Chunk.class)));
-        when(scheduler.runTaskTimer(eq(host), any(Runnable.class), eq(1L), eq(1L))).thenReturn(timer);
-        var mainTasks = captureMainTasks(server, host);
         var initialized = new AtomicBoolean();
 
         try (BukkitWorldService service = new BukkitWorldService(host)) {
@@ -196,15 +228,14 @@ class BukkitWorldServiceTest {
             var result = CompletableFuture.supplyAsync(() -> service.create(host, settings)).get(5, TimeUnit.SECONDS);
             assertFalse(result.isDone());
             verify(server, never()).createWorld(any(WorldCreator.class));
-            runMainTask(mainTasks);
-            runMainTask(mainTasks);
+            runMainTask();
+            runMainTask();
 
-            ArgumentCaptor<Runnable> tick = ArgumentCaptor.forClass(Runnable.class);
-            verify(scheduler).runTaskTimer(eq(host), tick.capture(), eq(1L), eq(1L));
-            tick.getValue().run();
+            Runnable tick = captureTick();
+            tick.run();
             assertFalse(result.isDone());
             assertFalse(initialized.get());
-            for (int i = 0; i < 3; i++) tick.getValue().run();
+            for (int i = 0; i < 3; i++) tick.run();
             assertTrue(initialized.get());
             assertEquals(WorldState.READY, result.get(5, TimeUnit.SECONDS).getState());
         }
@@ -212,25 +243,13 @@ class BukkitWorldServiceTest {
 
     @Test
     void snapshotsAirAndRestoresOnlyChangedBlocksBeforeNextAction() throws InterruptedException {
-        Server server = mock(Server.class);
-        Plugin host = mock(Plugin.class);
-        World world = mock(World.class);
-        BukkitScheduler scheduler = mock(BukkitScheduler.class);
-        BukkitTask timer = mock(BukkitTask.class);
+        World world = mockLoadedWorld();
         Block first = mock(Block.class);
         Block second = mock(Block.class);
         BlockData air = mock(BlockData.class);
         BlockData snow = mock(BlockData.class);
-        UUID id = UUID.randomUUID();
-        when(host.getServer()).thenReturn(server);
-        when(host.isEnabled()).thenReturn(true);
-        when(server.isPrimaryThread()).thenReturn(true);
-        when(server.getWorldContainer()).thenReturn(root.toFile());
-        when(server.getScheduler()).thenReturn(scheduler);
         when(server.createWorld(any(WorldCreator.class))).thenReturn(world);
-        when(server.getWorld(id)).thenReturn(world);
         when(server.unloadWorld(world, true)).thenReturn(true);
-        when(world.getUID()).thenReturn(id);
         when(world.getMaxHeight()).thenReturn(256);
         when(world.getBlockAt(-2, 64, 0)).thenReturn(first);
         when(world.getBlockAt(-1, 64, 0)).thenReturn(second);
@@ -244,12 +263,10 @@ class BukkitWorldServiceTest {
         when(snow.getAsString()).thenReturn("minecraft:snow");
         when(server.createBlockData("minecraft:air")).thenReturn(air);
         when(server.createBlockData("minecraft:snow")).thenReturn(snow);
-        when(scheduler.runTaskTimer(eq(host), any(Runnable.class), eq(1L), eq(1L))).thenReturn(timer);
 
-        var mainTasks = captureMainTasks(server, host);
         try (BukkitWorldService service = new BukkitWorldService(host)) {
             var creation = service.create(host, WorldSettings.builder().name("arena").temporary(false).build());
-            runMainTask(mainTasks);
+            runMainTask();
             WorldInstance instance = creation.join();
             var region = new CuboidRegion(new BlockPosition(-2, 64, 0), new BlockPosition(-1, 64, 0));
             var capture = service.snapshot(instance, region);
@@ -279,7 +296,7 @@ class BukkitWorldServiceTest {
             CompletableFuture.runAsync(() ->
                     barrier.completeExceptionally(new IllegalStateException("Reset action failed"))).join();
             assertEquals(WorldState.RESETTING, instance.getState());
-            runMainTask(mainTasks);
+            runMainTask();
             assertThrows(CompletionException.class, reset::join);
             assertEquals(WorldState.FAILED, instance.getState());
         }
@@ -287,22 +304,13 @@ class BukkitWorldServiceTest {
 
     @Test
     void refusesDeletionWithPlayersAndCanReloadUnloadedInstance() throws InterruptedException {
-        Server server = mock(Server.class);
-        Plugin host = mock(Plugin.class);
         Plugin owner = mock(Plugin.class);
-        World world = mock(World.class);
-        UUID id = UUID.randomUUID();
-        when(host.getServer()).thenReturn(server);
+        World world = mockLoadedWorld();
         when(owner.isEnabled()).thenReturn(true);
-        when(server.isPrimaryThread()).thenReturn(true);
-        when(server.getWorldContainer()).thenReturn(root.toFile());
         when(server.createWorld(any(WorldCreator.class))).thenReturn(world);
-        when(world.getUID()).thenReturn(id);
-        when(server.getWorld(id)).thenReturn(world);
-        var mainTasks = captureMainTasks(server, host);
         try (BukkitWorldService service = new BukkitWorldService(host)) {
             var creation = service.create(owner, WorldSettings.builder().name("arena").build());
-            runMainTask(mainTasks);
+            runMainTask();
             WorldInstance instance = creation.join();
             assertEquals(WorldState.READY, instance.getState());
             assertSame(world, instance.requireWorld());
