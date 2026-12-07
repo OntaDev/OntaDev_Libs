@@ -77,10 +77,6 @@ public class Message {
         parsedCache = null;
     }
 
-    //
-    // Отправка сообщений
-    //
-
     public void send(UUID uuid) {
         runOnMain(() -> {
             Player player = Bukkit.getPlayer(uuid);
@@ -134,10 +130,6 @@ public class Message {
         });
     }
 
-    //
-    // Внутренние методы
-    //
-
     private void sendSync(Player player) {
         for (Component component : getParsedCached()) {
             player.sendMessage(component);
@@ -165,10 +157,6 @@ public class Message {
             }
         }
     }
-
-    //
-    // Геттеры
-    //
 
     /** Первая строка без ЛЮБЫХ плейсхолдеров */
     public String getFirstStringClean() {

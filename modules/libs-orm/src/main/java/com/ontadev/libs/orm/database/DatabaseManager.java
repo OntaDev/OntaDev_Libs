@@ -26,6 +26,11 @@ public final class DatabaseManager {
     @Getter
     private final Jdbi jdbi;
 
+    /**
+     * Создаёт пул подключений. При пустом JDBC URL подставляет URL H2 по умолчанию.
+     *
+     * @param settingsConfig конфиг базы данных
+     */
     public DatabaseManager(SettingsConfig settingsConfig) {
         DatabaseSettings config = settingsConfig.getDatabaseSettings();
 
@@ -45,10 +50,6 @@ public final class DatabaseManager {
         log.info("DatabaseManager инициализирован: {} (диалект: {})", config.getUrl(), dialect);
     }
 
-    /**
-     * Если URL не указан в конфиге, откатываемся на H2 по умолчанию,
-     * чтобы плагин не падал из-за пустого конфига.
-     */
     private static void applyH2Fallback(DatabaseSettings config) {
         if (config.getUrl() == null || config.getUrl().isBlank()) {
             log.warn("URL базы данных не указан в конфиге, использую H2 по умолчанию: {}",

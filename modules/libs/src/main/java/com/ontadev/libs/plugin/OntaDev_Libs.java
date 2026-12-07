@@ -134,7 +134,7 @@ public final class OntaDev_Libs extends OntaDev_Template {
         String configuredUrl = settingsConfig.getDatabaseSettings().getUrl();
         boolean urlWasMissing = configuredUrl == null || configuredUrl.isBlank();
 
-        DatabaseManager databaseManager = new DatabaseManager(settingsConfig); // применит SQLite fallback при необходимости
+        DatabaseManager databaseManager = new DatabaseManager(settingsConfig);
 
         if (urlWasMissing) {
             settingsConfig.save(); // фиксируем в конфиге URL, на который откатились

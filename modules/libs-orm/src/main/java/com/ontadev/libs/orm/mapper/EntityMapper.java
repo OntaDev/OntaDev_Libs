@@ -47,7 +47,7 @@ public final class EntityMapper {
                 try {
                     columnIndex = rs.findColumn(fieldMeta.columnName());
                 } catch (SQLException missingColumn) {
-                    continue; // колонки нет в текущем SELECT — пропускаем поле
+                    continue;
                 }
 
                 ColumnMapper<?> mapper = ctx.findColumnMapperFor(fieldMeta.field().getType())

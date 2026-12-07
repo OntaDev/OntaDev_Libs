@@ -44,17 +44,10 @@ public class PluginIoC {
     private Set<Class<?>> tempClasses;
 
     /**
-     * Инициализирует IoC контейнер для плагина
-     * <p>
-     * Выполняет:<p>
-     * - Регистрацию базовых зависимостей (ProxyServer, PluginContainer, Path)<p>
-     * - Сканирование классов плагина<p>
-     * - Регистрацию YamlConfig<p>
-     * - Инициализацию IoC контейнера<p>
-     * - Регистрацию Listener и Command<p>
-     * <p>
+     * Подготавливает IoC-контейнер и сканирует классы плагина.
+     * Компоненты создаются при вызове {@link #initializeContainer()}.
      *
-     * @param plugin Экземпляр плагина (главный класс)
+     * @param plugin экземпляр Bukkit-плагина
      */
     public PluginIoC(JavaPlugin plugin) {
         this.plugin = plugin;
@@ -73,10 +66,11 @@ public class PluginIoC {
     }
 
     /**
-     * То же самое, что {@link #PluginIoC(JavaPlugin)}, но без {@link AnnotationScanner#scanPlugin}:
-     * набор классов передаётся готовым. Нужен для сценариев, где классы плагина
-     * не могут быть найдены обычным сканированием classpath'а - сам источник набора вне зоны
-     * ответственности этой библиотеки, она лишь принимает готовый результат.
+     * Подготавливает IoC-контейнер с заданным набором классов.
+     * Компоненты создаются при вызове {@link #initializeContainer()}.
+     *
+     * @param plugin экземпляр Bukkit-плагина
+     * @param classes классы, которые обработает контейнер
      */
     public PluginIoC(JavaPlugin plugin, Set<Class<?>> classes) {
         this.plugin = plugin;
@@ -175,7 +169,6 @@ public class PluginIoC {
         return !clazz.isInterface()
                 && !clazz.isAnnotation()
                 && !clazz.isEnum()
-//                && !clazz.isRecord()
                 && !Modifier.isAbstract(clazz.getModifiers());
     }
 
@@ -185,11 +178,7 @@ public class PluginIoC {
         adapters.put(Component.class, container.create(ComponentAdapter.class));
     }
 
-    /**
-     * Регистрация стандартных обработчиков аннотаций
-     */
     private void registerDefaultHandlers() {
-        // Классы
         container.registerClassHandler(new ConfigHandler(configLoader));
         container.registerClassHandler(new RepositoryHandler());
         container.registerClassHandler(new ComponentHandler());
@@ -198,11 +187,8 @@ public class PluginIoC {
         container.registerClassHandler(new AutoListenerHandler(plugin));
         container.registerClassHandler(new MenuHandler());
 
-
-        // Поля
         container.registerFieldHandler(new InjectFieldHandler());
 
-        // Методы
         container.registerMethodHandler(shutdownHandler);
         container.registerMethodHandler(new PostConstructHandler());
     }
@@ -212,9 +198,6 @@ public class PluginIoC {
         finally { configLoader.close(); }
     }
 
-    /**
-     * Получить instance класса из IoC
-     */
     public <T> T get(Class<T> type) {
         return container.get(type);
     }
@@ -233,16 +216,10 @@ public class PluginIoC {
         container.registerComponent(clazz);
     }
 
-    /**
-     * Зарегистрировать реализацию интерфейса
-     */
     public <T> void registerImplementation(Class<T> type, Class<? extends T> impl) {
         container.registerImplementation(type, impl);
     }
 
-    /**
-     * Зарегистрировать уже созданный instance
-     */
     public <T> void registerInstance(Class<T> type, T instance) {
         container.registerInstance(type, instance);
     }

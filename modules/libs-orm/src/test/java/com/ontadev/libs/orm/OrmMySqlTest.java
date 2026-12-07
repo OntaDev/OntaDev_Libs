@@ -31,12 +31,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * Тот же путь save/find, что и в {@link OrmTest}, но на живой MariaDB —
- * поднятой embedded-процессом (MariaDB4j, без Docker) и адресуемой по протоколу
- * "jdbc:mysql://..." (MariaDB wire-совместим с MySQL), чтобы поймать
- * MySQL-диалект-специфичные баги DDL (AUTO_INCREMENT и т.д.), которых
- * H2/SQLite/Postgres не покрывают. MariaDB — не 100% то же самое, что MySQL,
- * но синтаксически достаточно близко для проверки нашего Dialect-кода.
+ * Проверяет save/find и SQL-схему диалекта MySQL на встроенной MariaDB.
  */
 public class OrmMySqlTest {
 
@@ -70,9 +65,7 @@ public class OrmMySqlTest {
 
             IoCContainer container = mock(IoCContainer.class);
 
-            // configBuilder.getURL() отдаёт "jdbc:mariadb://..." — у нас в classpath только
-            // mysql-connector-j, а не mariadb-java-client, поэтому собираем URL под mysql-драйвер вручную
-            // (MariaDB wire-совместим с MySQL, драйвер этого не заметит).
+            // Для mysql-connector-j нужен URL с префиксом jdbc:mysql://.
             String jdbcUrl = "jdbc:mysql://localhost:" + configBuilder.getPort() + "/ontadev_test";
 
             DatabaseManager databaseManager = new DatabaseManager(new SettingsConfig(new DatabaseSettings(

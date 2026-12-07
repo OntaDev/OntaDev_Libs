@@ -129,7 +129,6 @@ public class OrmTest {
     void shouldCreateRepositoryRealization() {
         TestRepository result = createRepository(TestRepository.class);
 
-        // Assert
         Assertions.assertNotNull(result);
         Assertions.assertInstanceOf(TestRepository.class, result);
 

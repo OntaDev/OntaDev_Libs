@@ -55,10 +55,11 @@ public class IoCContainer {
 
     private enum LifecyclePhase { CONSTRUCTING, INJECTING, METHODS, READY }
 
-    /*
-     * Инициализация
+    /**
+     * Создаёт компоненты, внедряет поля и затем вызывает методы жизненного цикла.
+     *
+     * @param classes классы для сканирования
      */
-
     public void initialize(Set<Class<?>> classes) {
         scanClassAnnotations(classes);
         instantiateComponents();
@@ -68,10 +69,6 @@ public class IoCContainer {
         processMethods();
         lifecyclePhase = LifecyclePhase.READY;
     }
-
-    /*
-     * Фаза сканирования
-     */
 
     private void block(Object handler) {
         blockedClasses.add(handler.getClass());
@@ -106,19 +103,8 @@ public class IoCContainer {
         registerInstance((Class<Object>) iface, instance);
     }
 
-    /**
-     * Two passes, deliberately not one combined loop over {@code classes}: a marker-interface-backed
-     * dependency (e.g. an {@code OrmRepository} subinterface resolved to a dynamic proxy) must be
-     * registered before ANY concrete class's constructor can ask for it - but {@code classes} is a
-     * {@code Set}, with no ordering guarantee at all. A concrete class whose constructor depends on
-     * such an interface could previously get constructed (via {@code ClassAnnotationHandler.preCreate}
-     * or a dependency chain reachable during this same scan) before the loop ever reached that
-     * interface's own entry, silently failing to resolve it ("Class is ... is interface/annotation/
-     * abstract") even though nothing about the interface itself was wrong - only the Set's iteration
-     * order was unlucky. Interfaces are now fully handled first, so every marker-interface instance
-     * is already in {@code instances}/{@code implementations} before any concrete class is touched.
-     */
     private void scanClassAnnotations(Set<Class<?>> classes) {
+        // Прокси репозиториев и другие реализации интерфейсов нужны уже в конструкторах компонентов.
         Map<Class<?>, List<Class<?>>> implementationsByInterface = buildImplementationMap(classes);
 
         for (Class<?> clazz : classes) {
@@ -217,10 +203,6 @@ public class IoCContainer {
         registerImplementation((Class) iface, impl);
 
     }
-
-    /*
-     * Фаза создания instance
-     */
 
     private void instantiateComponents() {
         for (Class<?> component : resolveCreationOrder()) {
@@ -328,10 +310,6 @@ public class IoCContainer {
 
         return result;
     }
-
-    /*
-     * Фаза инъекций
-     */
 
     private void injectFields() {
         while (true) {
@@ -444,10 +422,6 @@ public class IoCContainer {
         block(interfaceHandlerMap);
     }
 
-    /*
-     * Create instance
-     */
-
     @SuppressWarnings("unchecked")
     public <T> T create(Class<T> clazz) {
         log.debug("Creating instance of {}", clazz.getName());
@@ -500,12 +474,11 @@ public class IoCContainer {
     }
 
     /**
-     * Резолвит generic-тип параметра/поля: {@code Provider<X>} превращается в отложенный
-     * {@code () -> get(X.class)} вместо немедленного создания X, любой другой тип
-     * резолвится как раньше — через {@link #get(Class)}.
-     * <p>
-     * Публичный, а не приватный, потому что нужен и {@code IoCContainer.create()},
-     * и {@code InjectFieldHandler} (другой пакет) — одна реализация на оба места.
+     * Возвращает {@code Provider<T>} для отложенного поиска зависимости.
+     * Для обычного типа сразу вызывает {@link #get(Class)}.
+     *
+     * @param type объявленный тип поля или параметра конструктора
+     * @return провайдер или экземпляр зависимости
      */
     public Object resolveDependency(Type type) {
         if (type instanceof ParameterizedType) {

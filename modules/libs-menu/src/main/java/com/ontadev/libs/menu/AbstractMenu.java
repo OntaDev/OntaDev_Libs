@@ -158,8 +158,8 @@ public abstract class AbstractMenu {
     }
 
     /**
-     * Период автоматического обновления dynamicItems().
-     * <= 0 — обновление отключено.
+     * Период автоматического обновления {@link #dynamicItems(PlayerSnapshot)} в тиках.
+     * Значение {@code <= 0} отключает обновление.
      */
     public long refreshPeriod() {
         return -1L;
@@ -178,19 +178,15 @@ public abstract class AbstractMenu {
     }
 
     /**
-     * Вызывается один раз при открытии, сразу после создания пустого {@link Inventory}
-     * и до применения static/dynamic {@link ItemModel} и показа игроку. Нужен меню
-     * с произвольным (не model-based) содержимым - например, зеркалу реального
-     * контейнера (шалкер-бокс и т.п.), которое хочет заполнить слоты напрямую.
-     * По умолчанию ничего не делает.
+     * Вызывается после создания пустого инвентаря, до размещения предметов меню и показа игроку.
+     * Можно заполнить слоты напрямую, например при показе содержимого контейнера.
      */
     public void onOpen(PlayerSnapshot snapshot, Player player, Inventory inventory) {
     }
 
     /**
-     * Вызывается при закрытии меню игроком, до удаления сессии из {@link MenuManagerImpl}.
-     * Нужен для persist произвольного (не model-based) содержимого {@code inventory}
-     * обратно во внешнее хранилище. По умолчанию ничего не делает.
+     * Вызывается при закрытии меню до удаления сессии из {@link MenuManagerImpl}.
+     * Здесь можно сохранить содержимое инвентаря во внешнее хранилище.
      */
     public void onClose(PlayerSnapshot snapshot, Player player, Inventory inventory) {
     }

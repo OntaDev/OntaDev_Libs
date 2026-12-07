@@ -98,7 +98,7 @@ public class RepositoryInvocationHandler implements InvocationHandler {
     }
 
     private Object handleCustomQuery(String sql, Method method, Object[] args) {
-        // TODO: сделать кастом обработку по названию (в будущем)
+        // TODO: добавить поддержку запросов по имени метода репозитория.
         return null;
     }
 }
