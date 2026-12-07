@@ -28,6 +28,7 @@ import java.lang.reflect.Modifier;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
 import java.util.*;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -53,7 +54,11 @@ public class IoCContainer {
     private final Set<Object> processedMethods = Collections.newSetFromMap(new IdentityHashMap<>());
     private LifecyclePhase lifecyclePhase = LifecyclePhase.CONSTRUCTING;
 
-    private enum LifecyclePhase { CONSTRUCTING, INJECTING, METHODS, READY }
+    private enum LifecyclePhase {
+        CONSTRUCTING,
+        INJECTING,
+        METHODS_ENABLED
+    }
 
     /**
      * Создаёт компоненты, внедряет поля и затем вызывает методы жизненного цикла.
@@ -65,9 +70,8 @@ public class IoCContainer {
         instantiateComponents();
         lifecyclePhase = LifecyclePhase.INJECTING;
         injectFields();
-        lifecyclePhase = LifecyclePhase.METHODS;
+        lifecyclePhase = LifecyclePhase.METHODS_ENABLED;
         processMethods();
-        lifecyclePhase = LifecyclePhase.READY;
     }
 
     private void block(Object handler) {
@@ -352,19 +356,26 @@ public class IoCContainer {
                 || processedMethods.contains(instance) || !processingMethods.add(instance)) return;
         try {
             // PostConstruct должен завершиться до регистрации Shutdown.
-            for (boolean postConstruct : new boolean[]{true, false}) {
-                for (Method method : instance.getClass().getDeclaredMethods()) {
-                    for (Annotation annotation : method.getAnnotations()) {
-                        if ((annotation.annotationType() == PostConstruct.class) != postConstruct) continue;
-                        findHandler(methodHandlers, annotation)
-                                .map(h -> (MethodAnnotationHandler<Annotation>) h)
-                                .ifPresent(h -> h.handle(this, instance, method, annotation));
-                    }
-                }
-            }
+            processMethodAnnotations(instance, PostConstruct.class::equals);
+            processMethodAnnotations(instance, annotationType -> annotationType != PostConstruct.class);
+
             processedMethods.add(instance);
         } finally {
             processingMethods.remove(instance);
+        }
+    }
+
+    private void processMethodAnnotations(Object instance, Predicate<Class<? extends Annotation>> matchesType) {
+        for (Method method : instance.getClass().getDeclaredMethods()) {
+            for (Annotation annotation : method.getAnnotations()) {
+                if (!matchesType.test(annotation.annotationType())) {
+                    continue;
+                }
+
+                findHandler(methodHandlers, annotation)
+                        .map(h -> (MethodAnnotationHandler<Annotation>) h)
+                        .ifPresent(h -> h.handle(this, instance, method, annotation));
+            }
         }
     }
 
@@ -452,7 +463,7 @@ public class IoCContainer {
                 instance = (T) constructor.newInstance(params);
             }
             instances.put(clazz, instance);
-            postConstruct(clazz, instance);
+            runPostCreateHandlers(clazz, instance);
             initializeInstance(instance);
             return instance;
         } catch (RuntimeException | Error exception) {
@@ -514,7 +525,7 @@ public class IoCContainer {
         return instance;
     }
 
-    private <T> void postConstruct(Class<T> clazz, T instance) {
+    private <T> void runPostCreateHandlers(Class<T> clazz, T instance) {
         for (Annotation annotation : clazz.getAnnotations()) {
             findHandler(classHandlers, annotation)
                     .map(h -> (ClassAnnotationHandler<Annotation>) h)
