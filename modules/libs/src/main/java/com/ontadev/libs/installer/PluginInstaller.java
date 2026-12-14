@@ -257,7 +257,7 @@ public final class PluginInstaller implements Listener, AutoCloseable {
                 List.of("&7Плагинов: &f" + rows.size(), "&7Страница &f" + (selected + 1) + "/" + (lastPage + 1))), null);
         for (int i = offset; i < Math.min(offset + PAGE_SIZE, rows.size()); i++) {
             Row row = rows.get(i);
-            menu.item(contentSlot(i - offset), icon(row, installed), p -> showDetails(p, row, installed, selected, 0));
+            menu.item(contentSlot(i - offset), icon(row, installed, true), p -> showDetails(p, row, installed, selected, 0));
         }
         if (rows.isEmpty()) {
             menu.item(22, card(Material.PAPER, "&7Список пока пуст",
@@ -275,31 +275,61 @@ public final class PluginInstaller implements Listener, AutoCloseable {
         player.openInventory(menu.inventory);
     }
 
-    private ItemStack icon(Row row, Map<String, PluginDescriptionFile> installed) {
+    private ItemStack icon(Row row, Map<String, PluginDescriptionFile> installed, boolean showAction) {
         String state = status(row, installed);
+        var style = InstallerCardText.style(row.name(), Material.BOOK);
         List<String> lore = new ArrayList<>();
-        Material material = enabled(row.name()) ? Material.EMERALD : Material.PAPER;
-        String display = "&f" + row.name();
+        Material material = style.icon;
+        String display = style.title;
         String texture = "";
+        boolean customStatus = false;
         if (row.entry != null) {
             var entry = row.entry;
             var placeholders = Placeholders.of("plugin_name", row.name())
                     .add("version", row.version()).add("status", state);
             lore.addAll(placeholders.apply(entry.lore));
-            material = Material.matchMaterial(entry.material);
-            if (material == null || !material.isItem() || material.isAir()) {
-                material = Material.BOOK;
+            customStatus = entry.lore.stream().anyMatch(line -> line.contains("<status>"));
+            Material configured = Material.matchMaterial(entry.material);
+            if (configured != null && configured.isItem() && !configured.isAir()) {
+                material = configured;
             }
-            display = placeholders.apply(entry.displayName).stream().findFirst().orElse(row.name());
+            if (!entry.displayName.equals("&a<plugin_name>") && !entry.displayName.equals("<plugin_name>")) {
+                display = placeholders.apply(entry.displayName).stream().findFirst().orElse(style.title);
+            }
             texture = entry.texture;
         }
-        if (lore.stream().filter(line -> !line.isBlank()).noneMatch(line -> new Message(line).getFirstStringParsed().startsWith("Версия:"))) {
-            lore.add("&7Версия: &f" + row.version());
+
+        if (lore.stream().noneMatch(line -> !line.isBlank() && !isVersionLine(line) && !line.equals(state))) {
+            List<String> description = style.description;
+            if (description.isEmpty() && row.info != null && row.info.getDescription() != null
+                    && !row.info.getDescription().isBlank()) {
+                description = List.of(row.info.getDescription());
+            }
+            lore.addAll(0, description.stream().map(line -> InstallerCardText.DESCRIPTION + line)
+                    .collect(Collectors.toList()));
         }
-        lore.add(state);
-        dependencies(row, installed).stream().limit(10).forEach(lore::add);
-        lore.add("&8 ");
-        lore.add("&aПодробнее →");
+        if (!lore.isEmpty()) {
+            lore.add(InstallerCardText.DIVIDER);
+        }
+        if (lore.stream().noneMatch(PluginInstaller::isVersionLine)) {
+            lore.add(InstallerCardText.LABEL + "Версия: " + InstallerCardText.VALUE + row.version());
+        }
+        if (!customStatus) {
+            lore.add(state);
+        }
+        List<String> dependencies = dependencies(row, installed);
+        if (!dependencies.isEmpty()) {
+            lore.add("<reset> ");
+            lore.add(InstallerCardText.LABEL + "Зависимости");
+            dependencies.stream().limit(8).forEach(lore::add);
+            if (dependencies.size() > 8) {
+                lore.add(InstallerCardText.LABEL + "Ещё в карточке плагина");
+            }
+        }
+        if (showAction) {
+            lore.add("<reset> ");
+            lore.add(InstallerCardText.TITLE + "ЛКМ: подробнее");
+        }
         ItemStack item = card(material, display, lore);
         if (material == Material.PLAYER_HEAD && !texture.isBlank() && texture.length() <= 4096) {
             try {
@@ -316,10 +346,14 @@ public final class PluginInstaller implements Listener, AutoCloseable {
         return item;
     }
 
+    private static boolean isVersionLine(String line) {
+        return !line.isBlank() && new Message(line).getFirstStringParsed().startsWith("Версия:");
+    }
+
     private void showDetails(Player player, Row row, Map<String, PluginDescriptionFile> installed, int listPage, int page) {
         Menu menu = new Menu(row.name());
         menu.frame();
-        menu.item(4, icon(row, installed), null);
+        menu.item(4, icon(row, installed, false), null);
         List<ItemStack> details = new ArrayList<>();
         for (String dependency : dependencies(row, installed)) {
             details.add(card(Material.IRON_NUGGET, dependency, List.of("&7Зависимость")));
@@ -382,21 +416,21 @@ public final class PluginInstaller implements Listener, AutoCloseable {
     private String status(Row row, Map<String, PluginDescriptionFile> installed) {
         if (row.entry != null) {
             String blocker = blocker(row);
-            return blocker.isEmpty() ? "&aГотов к установке" : "&c" + blocker;
+            return blocker.isEmpty() ? InstallerCardText.OK + "Можно установить" : InstallerCardText.ERROR + blocker;
         }
         if (enabled(row.name())) {
-            return "&aРаботает";
+            return InstallerCardText.OK + "Включён";
         }
         if (failures.containsKey(key(row.name()))) {
-            return "&cОшибка загрузки. Подробности в консоли";
+            return InstallerCardText.ERROR + "Ошибка загрузки. См. консоль";
         }
         for (String dependency : row.required()) {
             if (!enabled(dependency)) {
-                return "&cТребуется активная зависимость: " + dependency;
+                return InstallerCardText.ERROR + "Нужно включить " + dependency;
             }
         }
         return installed.containsKey(key(row.name())) && loaded(row.name())
-                ? "&cЗагружен, но выключен" : "&cНе загружен, причина неизвестна";
+                ? InstallerCardText.WARN + "Выключен" : InstallerCardText.ERROR + "Не загружен. Причина неизвестна";
     }
 
     private List<String> dependencies(Row row, Map<String, PluginDescriptionFile> installed) {
@@ -405,14 +439,15 @@ public final class PluginInstaller implements Listener, AutoCloseable {
             lines.add(dependencyStatus(name, installed));
         }
         for (String name : row.optional()) {
-            lines.add(dependencyStatus(name, installed) + " &7(необязательная)");
+            lines.add(dependencyStatus(name, installed) + InstallerCardText.LABEL + " (по желанию)");
         }
         return lines;
     }
 
     private String dependencyStatus(String name, Map<String, PluginDescriptionFile> installed) {
-        return name + ": " + (enabled(name) ? "&aактивна" : installed.containsKey(key(name))
-                ? "&eустановлена, но не активна" : "&cне установлена");
+        return InstallerCardText.LABEL + name + ": " + (enabled(name) ? InstallerCardText.OK + "включён"
+                : installed.containsKey(key(name)) ? InstallerCardText.WARN + "выключен"
+                : InstallerCardText.ERROR + "нет");
     }
 
     private String blocker(Row row) {
@@ -429,7 +464,7 @@ public final class PluginInstaller implements Listener, AutoCloseable {
         }
         for (String dependency : row.required()) {
             if (!enabled(dependency)) {
-                return "Требуется активная зависимость: " + dependency;
+                return "Нужно включить " + dependency;
             }
         }
         return "";
