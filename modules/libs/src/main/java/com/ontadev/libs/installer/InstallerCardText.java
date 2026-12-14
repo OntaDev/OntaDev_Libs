@@ -24,7 +24,7 @@ final class InstallerCardText {
                     List.of("Притягивает выпавшие предметы.")),
             "ontadev_shulkers", new Style(TITLE + "Шалкеры", Material.PURPLE_SHULKER_BOX,
                     "Открывает шалкеры из инвентаря."),
-            "ontadev_xray", new Style(TITLE + "Рентген-лампа", Material.REDSTONE_LAMP,
+            "ontadev_xray", new Style(TITLE + "Рентген-лампа", Material.LANTERN,
                     "Лампа ищет руды поблизости.", "Список руд задаётся в конфиге."),
             "ontadev_kits", new Style(TITLE + "Наборы", Material.ARMOR_STAND,
                     "Выдаёт наборы из меню или по команде."),
