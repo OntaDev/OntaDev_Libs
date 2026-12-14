@@ -390,7 +390,7 @@ public final class PluginInstaller implements Listener, AutoCloseable {
         }
         menu.item(49, card(Material.ARROW, "&fНазад к списку", List.of()), p -> scan(p, row.entry != null, listPage));
         if (row.entry != null) {
-            String blocker = blocker(row);
+            String blocker = blocker(row, installed);
             menu.item(51, card(blocker.isEmpty() ? Material.LIME_DYE : Material.BARRIER,
                             blocker.isEmpty() ? "&aУстановить и включить" : "&cУстановка недоступна", List.of(blocker)),
                     blocker.isEmpty() ? p -> install(p, row) : null);
@@ -415,7 +415,7 @@ public final class PluginInstaller implements Listener, AutoCloseable {
 
     private String status(Row row, Map<String, PluginDescriptionFile> installed) {
         if (row.entry != null) {
-            String blocker = blocker(row);
+            String blocker = blocker(row, installed);
             return blocker.isEmpty() ? InstallerCardText.OK + "Можно установить" : InstallerCardText.ERROR + blocker;
         }
         if (enabled(row.name())) {
@@ -426,7 +426,7 @@ public final class PluginInstaller implements Listener, AutoCloseable {
         }
         for (String dependency : row.required()) {
             if (!enabled(dependency)) {
-                return InstallerCardText.ERROR + "Нужно включить " + dependency;
+                return InstallerCardText.ERROR + dependencyBlock(dependency, installed);
             }
         }
         return installed.containsKey(key(row.name())) && loaded(row.name())
@@ -451,6 +451,17 @@ public final class PluginInstaller implements Listener, AutoCloseable {
     }
 
     private String blocker(Row row) {
+        return blocker(row, null);
+    }
+
+    private String dependencyBlock(String dependency, Map<String, PluginDescriptionFile> installed) {
+        if (installed == null) {
+            return "Требуется активный плагин: " + dependency;
+        }
+        return (installed.containsKey(key(dependency)) ? "Нужно включить " : "Нужно установить ") + dependency;
+    }
+
+    private String blocker(Row row, Map<String, PluginDescriptionFile> installed) {
         if (!row.issue.isEmpty()) {
             return row.issue;
         }
@@ -464,7 +475,7 @@ public final class PluginInstaller implements Listener, AutoCloseable {
         }
         for (String dependency : row.required()) {
             if (!enabled(dependency)) {
-                return "Нужно включить " + dependency;
+                return dependencyBlock(dependency, installed);
             }
         }
         return "";
