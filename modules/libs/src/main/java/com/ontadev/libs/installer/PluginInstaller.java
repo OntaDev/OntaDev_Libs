@@ -43,7 +43,10 @@ import java.util.stream.Collectors;
 
 public final class PluginInstaller implements Listener, AutoCloseable {
     private static final String PERMISSION = "ontadev.libs.installer";
-    private static final int PAGE_SIZE = 45;
+    private static final int PAGE_SIZE = 28;
+    private static final String TITLE = "Плагины OntaDev";
+    private static final String MARKET = "Магазин";
+    private static final String INSTALLED = "Мои плагины";
 
     private final JavaPlugin owner;
     private final Path plugins;
@@ -79,7 +82,7 @@ public final class PluginInstaller implements Listener, AutoCloseable {
             if (args.length != 1 || !sender.hasPermission(PERMISSION)) {
                 return List.of();
             }
-            return List.of("market", "installed", "shop", "my").stream()
+            return List.of("market", "installed").stream()
                     .filter(name -> name.startsWith(args[0].toLowerCase(Locale.ROOT)))
                     .collect(Collectors.toList());
         });
@@ -93,7 +96,7 @@ public final class PluginInstaller implements Listener, AutoCloseable {
 
     private boolean open(CommandSender sender, String[] args) {
         if (!sender.hasPermission(PERMISSION)) {
-            sender.sendMessage("Нет права на открытие установщика.");
+            sender.sendMessage("У тебя нет доступа к меню плагинов.");
             return true;
         }
         if (!(sender instanceof Player)) {
@@ -126,9 +129,14 @@ public final class PluginInstaller implements Listener, AutoCloseable {
             return true;
         }
 
-        Menu menu = new Menu("Плагины OntaDev");
-        menu.item(20, card(Material.CHEST, "&aУстановить", List.of("Бесплатные плагины")), p -> scan(p, true, 0));
-        menu.item(24, card(Material.BOOK, "&eМои плагины", List.of("Состояние, зависимости и команды")), p -> scan(p, false, 0));
+        Menu menu = new Menu(TITLE);
+        menu.frame();
+        menu.item(4, card(Material.NETHER_STAR, "&aПлагины OntaDev", List.of()), null);
+        menu.item(21, card(Material.CHEST, "&aМагазин",
+                List.of("&7Бесплатные плагины для этого сервера", "", "&aОткрыть →")), p -> scan(p, true, 0));
+        menu.item(23, card(Material.BOOK, "&fМои плагины",
+                List.of("&7Состояние, зависимости и команды", "", "&aОткрыть →")), p -> scan(p, false, 0));
+        menu.item(49, card(Material.BARRIER, "&7Закрыть", List.of()), Player::closeInventory);
         player.openInventory(menu.inventory);
         return true;
     }
@@ -136,7 +144,7 @@ public final class PluginInstaller implements Listener, AutoCloseable {
     private void scan(Player player, boolean available, int page) {
         Inventory original = player.getOpenInventory().getTopInventory();
         if (busy) {
-            player.sendMessage("Установщик занят. Повтори через несколько секунд.");
+            player.sendMessage("Идёт проверка. Попробуй через пару секунд.");
             return;
         }
         busy = true;
@@ -238,17 +246,25 @@ public final class PluginInstaller implements Listener, AutoCloseable {
                     : enabled(row.name()) ? 2 : 1).thenComparing(Row::name));
         }
 
-        Menu menu = new Menu(available ? "Установить плагины" : "Мои плагины");
-        int selected = Math.min(page, Math.max(0, (rows.size() - 1) / PAGE_SIZE));
+        Menu menu = new Menu(available ? MARKET : INSTALLED);
+        menu.frame();
+        int lastPage = Math.max(0, (rows.size() - 1) / PAGE_SIZE);
+        int selected = Math.min(page, lastPage);
         int offset = selected * PAGE_SIZE;
+        menu.item(4, card(available ? Material.CHEST : Material.BOOK,
+                available ? "&aМагазин" : "&fМои плагины",
+                List.of("&7Плагинов: &f" + rows.size(), "&7Страница &f" + (selected + 1) + "/" + (lastPage + 1))), null);
         for (int i = offset; i < Math.min(offset + PAGE_SIZE, rows.size()); i++) {
             Row row = rows.get(i);
-            menu.item(i - offset, icon(row, installed), p -> showDetails(p, row, installed, selected, 0));
+            menu.item(contentSlot(i - offset), icon(row, installed), p -> showDetails(p, row, installed, selected, 0));
         }
         if (rows.isEmpty()) {
-            menu.item(22, card(Material.PAPER, "&7Нет плагинов", List.of()), null);
+            menu.item(22, card(Material.PAPER, "&7Список пока пуст",
+                    List.of(available ? "&7Нет доступных плагинов для установки." : "&7Не найдено установленных плагинов.")), null);
         }
-        menu.item(49, card(Material.ARROW, "&eГлавное меню", List.of()), this::open);
+        menu.item(46, tab(Material.CHEST, "Магазин", available), available ? null : p -> scan(p, true, 0));
+        menu.item(49, card(Material.COMPASS, "&fГлавное меню", List.of()), this::open);
+        menu.item(52, tab(Material.BOOK, "Мои плагины", !available), available ? p -> scan(p, false, 0) : null);
         if (selected > 0) {
             menu.item(45, card(Material.ARROW, "&eПредыдущая страница", List.of()), p -> showList(p, available, selected - 1, disk, candidates));
         }
@@ -276,9 +292,13 @@ public final class PluginInstaller implements Listener, AutoCloseable {
             display = placeholders.apply(entry.displayName).stream().findFirst().orElse(row.name());
             texture = entry.texture;
         }
-        lore.add("&7Версия: &f" + row.version());
+        if (lore.stream().noneMatch(line -> ChatColor.stripColor(render(line, 240)).startsWith("Версия:"))) {
+            lore.add("&7Версия: &f" + row.version());
+        }
         lore.add(state);
-        dependencies(row, installed).stream().limit(12).forEach(lore::add);
+        dependencies(row, installed).stream().limit(10).forEach(lore::add);
+        lore.add("&8 ");
+        lore.add("&aПодробнее →");
         ItemStack item = card(material, display, lore);
         if (material == Material.PLAYER_HEAD && !texture.isBlank() && texture.length() <= 4096) {
             try {
@@ -296,9 +316,13 @@ public final class PluginInstaller implements Listener, AutoCloseable {
     }
 
     private void showDetails(Player player, Row row, Map<String, PluginDescriptionFile> installed, int listPage, int page) {
-        Menu menu = new Menu("О плагине: " + row.name());
+        Menu menu = new Menu(row.name());
+        menu.frame();
         menu.item(4, icon(row, installed), null);
         List<ItemStack> details = new ArrayList<>();
+        for (String dependency : dependencies(row, installed)) {
+            details.add(card(Material.IRON_NUGGET, dependency, List.of("&7Зависимость")));
+        }
         if (row.info != null) {
             if (row.info.getDescription() != null && !row.info.getDescription().isBlank()) {
                 details.add(card(Material.PAPER, "&fОписание", List.of(row.info.getDescription())));
@@ -306,11 +330,11 @@ public final class PluginInstaller implements Listener, AutoCloseable {
             if (row.info.getCommands() != null) {
                 row.info.getCommands().forEach((name, properties) -> {
                     List<String> lore = new ArrayList<>();
-                    for (String field : List.of("description", "usage", "permission", "aliases")) {
-                        Object value = properties == null ? null : properties.get(field);
-                        if (value != null) {
-                            lore.add(value.toString());
-                        }
+                    if (properties != null) {
+                        append(lore, properties.get("description"), "&7");
+                        append(lore, properties.get("usage"), "&f");
+                        append(lore, properties.get("permission"), "&7Право: &f");
+                        append(lore, properties.get("aliases"), "&7Алиасы: &f");
                     }
                     details.add(card(Material.WRITABLE_BOOK, "&f/" + name, lore));
                 });
@@ -319,20 +343,17 @@ public final class PluginInstaller implements Listener, AutoCloseable {
                 details.add(card(Material.MAP, "&fСайт", List.of(row.info.getWebsite())));
             }
         }
-        for (String dependency : dependencies(row, installed)) {
-            details.add(card(Material.IRON_NUGGET, dependency, List.of()));
-        }
-        int start = page * 36;
-        for (int i = start; i < Math.min(start + 36, details.size()); i++) {
-            menu.item(9 + i - start, details.get(i), null);
+        int start = page * PAGE_SIZE;
+        for (int i = start; i < Math.min(start + PAGE_SIZE, details.size()); i++) {
+            menu.item(contentSlot(i - start), details.get(i), null);
         }
         if (page > 0) {
             menu.item(45, card(Material.ARROW, "&eПредыдущая страница", List.of()), p -> showDetails(p, row, installed, listPage, page - 1));
         }
-        if (start + 36 < details.size()) {
+        if (start + PAGE_SIZE < details.size()) {
             menu.item(53, card(Material.ARROW, "&eСледующая страница", List.of()), p -> showDetails(p, row, installed, listPage, page + 1));
         }
-        menu.item(49, card(Material.ARROW, "&eНазад", List.of()), p -> scan(p, row.entry != null, listPage));
+        menu.item(49, card(Material.ARROW, "&fНазад к списку", List.of()), p -> scan(p, row.entry != null, listPage));
         if (row.entry != null) {
             String blocker = blocker(row);
             menu.item(51, card(blocker.isEmpty() ? Material.LIME_DYE : Material.BARRIER,
@@ -340,6 +361,21 @@ public final class PluginInstaller implements Listener, AutoCloseable {
                     blocker.isEmpty() ? p -> install(p, row) : null);
         }
         player.openInventory(menu.inventory);
+    }
+
+    private static void append(List<String> lines, Object value, String prefix) {
+        if (value != null && !value.toString().isBlank()) {
+            lines.add(prefix + value);
+        }
+    }
+
+    private static int contentSlot(int index) {
+        return 10 + (index / 7) * 9 + index % 7;
+    }
+
+    private static ItemStack tab(Material icon, String name, boolean selected) {
+        return card(icon, (selected ? "&a" : "&f") + name,
+                List.of(selected ? "&7Текущий раздел" : "&aОткрыть →"));
     }
 
     private String status(Row row, Map<String, PluginDescriptionFile> installed) {
@@ -635,6 +671,16 @@ public final class PluginInstaller implements Listener, AutoCloseable {
 
         private Menu(String title) {
             inventory = Bukkit.createInventory(this, 54, title);
+        }
+
+        void frame() {
+            ItemStack border = card(Material.GRAY_STAINED_GLASS_PANE, " ", List.of());
+            for (int slot = 0; slot < 54; slot++) {
+                int column = slot % 9;
+                if (slot < 9 || slot >= 45 || column == 0 || column == 8) {
+                    inventory.setItem(slot, border);
+                }
+            }
         }
 
         void item(int slot, ItemStack item, Consumer<Player> action) {
