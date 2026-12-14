@@ -1,7 +1,8 @@
 package com.ontadev.libs.installer;
 
 import org.bukkit.Bukkit;
-import org.bukkit.ChatColor;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.TextDecoration;
 import org.bukkit.Material;
 import org.bukkit.command.CommandSender;
 import org.bukkit.configuration.file.YamlConfiguration;
@@ -292,7 +293,7 @@ public final class PluginInstaller implements Listener, AutoCloseable {
             display = placeholders.apply(entry.displayName).stream().findFirst().orElse(row.name());
             texture = entry.texture;
         }
-        if (lore.stream().noneMatch(line -> ChatColor.stripColor(render(line, 240)).startsWith("Версия:"))) {
+        if (lore.stream().filter(line -> !line.isBlank()).noneMatch(line -> new Message(line).getFirstStringParsed().startsWith("Версия:"))) {
             lore.add("&7Версия: &f" + row.version());
         }
         lore.add(state);
@@ -305,8 +306,8 @@ public final class PluginInstaller implements Listener, AutoCloseable {
                 Base64.getDecoder().decode(texture);
                 ItemStack head = new PlayerHeadModel().texture(texture).toItemStack();
                 ItemMeta meta = head.getItemMeta();
-                meta.setDisplayName(item.getItemMeta().getDisplayName());
-                meta.setLore(item.getItemMeta().getLore());
+                meta.displayName(item.getItemMeta().displayName());
+                meta.lore(item.getItemMeta().lore());
                 head.setItemMeta(meta);
                 return head;
             } catch (RuntimeException ignored) {
@@ -600,20 +601,22 @@ public final class PluginInstaller implements Listener, AutoCloseable {
     private static ItemStack card(Material material, String display, List<String> lore) {
         ItemStack item = new ItemStack(material);
         ItemMeta meta = item.getItemMeta();
-        meta.setDisplayName(render(display, 160));
-        meta.setLore(lore.stream().filter(line -> !line.isBlank()).limit(24)
+        meta.displayName(render(display, 160));
+        meta.lore(lore.stream().filter(line -> !line.isBlank()).limit(24)
                 .map(line -> render(line, 240)).collect(Collectors.toList()));
         item.setItemMeta(meta);
         return item;
     }
 
-    private static String render(String text, int limit) {
+    private static Component render(String text, int limit) {
         String bounded = text.replace('\n', ' ').replace('\r', ' ');
         if (bounded.length() > limit) {
             bounded = bounded.substring(0, limit);
         }
-        String rendered = new Message(bounded).getFirstStringParsed();
-        return ChatColor.translateAlternateColorCodes('&', rendered);
+        if (bounded.isBlank()) {
+            return Component.text(" ");
+        }
+        return new Message(bounded).getFirstComponentParsed().decoration(TextDecoration.ITALIC, false);
     }
 
     @EventHandler
