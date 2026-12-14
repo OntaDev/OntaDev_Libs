@@ -46,7 +46,7 @@ public final class PluginInstaller implements Listener, AutoCloseable {
     private static final String PERMISSION = "ontadev.libs.installer";
     private static final int PAGE_SIZE = 28;
     private static final String TITLE = "Плагины OntaDev";
-    private static final String MARKET = "Магазин";
+    private static final String MARKET = "Каталог плагинов";
     private static final String INSTALLED = "Мои плагины";
 
     private final JavaPlugin owner;
@@ -133,7 +133,7 @@ public final class PluginInstaller implements Listener, AutoCloseable {
         Menu menu = new Menu(TITLE);
         menu.frame();
         menu.item(4, card(Material.NETHER_STAR, "&aПлагины OntaDev", List.of()), null);
-        menu.item(21, card(Material.CHEST, "&aМагазин",
+        menu.item(21, card(Material.CHEST, "&a" + MARKET,
                 List.of("&7Бесплатные плагины для этого сервера", "", "&aОткрыть →")), p -> scan(p, true, 0));
         menu.item(23, card(Material.BOOK, "&fМои плагины",
                 List.of("&7Состояние, зависимости и команды", "", "&aОткрыть →")), p -> scan(p, false, 0));
@@ -253,7 +253,7 @@ public final class PluginInstaller implements Listener, AutoCloseable {
         int selected = Math.min(page, lastPage);
         int offset = selected * PAGE_SIZE;
         menu.item(4, card(available ? Material.CHEST : Material.BOOK,
-                available ? "&aМагазин" : "&fМои плагины",
+                available ? "&a" + MARKET : "&f" + INSTALLED,
                 List.of("&7Плагинов: &f" + rows.size(), "&7Страница &f" + (selected + 1) + "/" + (lastPage + 1))), null);
         for (int i = offset; i < Math.min(offset + PAGE_SIZE, rows.size()); i++) {
             Row row = rows.get(i);
@@ -263,7 +263,7 @@ public final class PluginInstaller implements Listener, AutoCloseable {
             menu.item(22, card(Material.PAPER, "&7Список пока пуст",
                     List.of(available ? "&7Нет доступных плагинов для установки." : "&7Не найдено установленных плагинов.")), null);
         }
-        menu.item(46, tab(Material.CHEST, "Магазин", available), available ? null : p -> scan(p, true, 0));
+        menu.item(46, tab(Material.CHEST, MARKET, available), available ? null : p -> scan(p, true, 0));
         menu.item(49, card(Material.COMPASS, "&fГлавное меню", List.of()), this::open);
         menu.item(52, tab(Material.BOOK, "Мои плагины", !available), available ? p -> scan(p, false, 0) : null);
         if (selected > 0) {
