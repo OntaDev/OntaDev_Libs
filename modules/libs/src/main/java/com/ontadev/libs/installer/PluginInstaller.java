@@ -73,11 +73,25 @@ public final class PluginInstaller implements Listener, AutoCloseable {
             owner.saveResource("installer.yml", false);
         }
         owner.getCommand("ontaplugins").setExecutor((sender, command, label, args) -> installer.open(sender));
+        var libs = owner.getCommand("libs");
+        libs.setExecutor((sender, command, label, args) -> installer.open(sender, args));
+        libs.setTabCompleter((sender, command, alias, args) -> {
+            if (args.length != 1 || !sender.hasPermission(PERMISSION)) {
+                return List.of();
+            }
+            return List.of("market", "installed", "shop", "my").stream()
+                    .filter(name -> name.startsWith(args[0].toLowerCase(Locale.ROOT)))
+                    .collect(Collectors.toList());
+        });
         owner.getServer().getPluginManager().registerEvents(installer, owner);
         return installer;
     }
 
     private boolean open(CommandSender sender) {
+        return open(sender, new String[0]);
+    }
+
+    private boolean open(CommandSender sender, String[] args) {
         if (!sender.hasPermission(PERMISSION)) {
             sender.sendMessage("Нет права на открытие установщика.");
             return true;
@@ -90,6 +104,25 @@ public final class PluginInstaller implements Listener, AutoCloseable {
 
         if (!setting("enabled")) {
             player.sendMessage("Установщик выключен в installer.yml.");
+            return true;
+        }
+
+        if (args.length == 1) {
+            switch (args[0].toLowerCase(Locale.ROOT)) {
+                case "market":
+                case "shop":
+                    scan(player, true, 0);
+                    return true;
+                case "installed":
+                case "my":
+                    scan(player, false, 0);
+                    return true;
+                default:
+                    break;
+            }
+        }
+        if (args.length != 0) {
+            player.sendMessage("Доступно: /libs market или /libs installed.");
             return true;
         }
 
