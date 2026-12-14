@@ -16,6 +16,7 @@ import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.inventory.meta.BookMeta;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.PluginDescriptionFile;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -137,6 +138,8 @@ public final class PluginInstaller implements Listener, AutoCloseable {
                 List.of("&7Бесплатные плагины для этого сервера", "", "&aОткрыть →")), p -> scan(p, true, 0));
         menu.item(23, card(Material.BOOK, "&fМои плагины",
                 List.of("&7Состояние, зависимости и команды", "", "&aОткрыть →")), p -> scan(p, false, 0));
+        menu.item(47, card(Material.MAP, "&fСайт OntaDev", List.of("&7Открыть ссылку")),
+                p -> openWebsite(p, "", 0, "Каталог плагинов"));
         menu.item(49, card(Material.BARRIER, "&7Закрыть", List.of()), Player::closeInventory);
         player.openInventory(menu.inventory);
         return true;
@@ -390,6 +393,9 @@ public final class PluginInstaller implements Listener, AutoCloseable {
         if (start + PAGE_SIZE < details.size()) {
             menu.item(53, card(Material.ARROW, "&eСледующая страница", List.of()), p -> showDetails(p, row, installed, listPage, page + 1));
         }
+        menu.item(47, card(Material.MAP, "&fОткрыть на сайте", List.of("&7Страница плагина или каталог OntaDev")),
+                p -> openWebsite(p, row.name(), row.entry == null ? 0 : row.entry.productId,
+                        new Message(InstallerCardText.style(row.name(), Material.BOOK).title).getFirstStringParsed()));
         menu.item(49, card(Material.ARROW, "&fНазад к списку", List.of()), p -> scan(p, row.entry != null, listPage));
         if (row.entry != null) {
             String blocker = blocker(row, installed);
@@ -398,6 +404,18 @@ public final class PluginInstaller implements Listener, AutoCloseable {
                     blocker.isEmpty() ? p -> install(p, row) : null);
         }
         player.openInventory(menu.inventory);
+    }
+
+    private void openWebsite(Player player, String pluginName, long productId, String title) {
+        ItemStack book = new ItemStack(Material.WRITTEN_BOOK);
+        BookMeta meta = (BookMeta) book.getItemMeta();
+        meta.setTitle("OntaDev");
+        meta.setAuthor("OntaDev");
+        meta.addPages(InstallerWebsite.page(pluginName, productId, Component.text(title)));
+        book.setItemMeta(meta);
+
+        player.closeInventory();
+        player.openBook(book);
     }
 
     private static void append(List<String> lines, Object value, String prefix) {

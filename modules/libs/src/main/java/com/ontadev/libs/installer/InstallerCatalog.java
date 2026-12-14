@@ -72,7 +72,7 @@ final class InstallerCatalog {
                     row.getString("item.material", "AUTO"), row.getString("item.texture-value", ""),
                     row.getString("item.display-name", "&a<plugin_name>"), row.getStringList("item.lore"),
                     row.getBoolean("remote"), dependencyNames(row, "required-dependencies"),
-                    dependencyNames(row, "optional-dependencies")));
+                    dependencyNames(row, "optional-dependencies"), row.getLong("product-id")));
         }
         return List.copyOf(entries);
     }
@@ -185,10 +185,11 @@ final class InstallerCatalog {
         final boolean remote;
         final List<String> required;
         final List<String> optional;
+        final long productId;
 
         Entry(String name, String version, String sha256, String artifact, int java, List<String> minecraft,
               String material, String texture, String displayName, List<String> lore, boolean remote,
-              List<String> required, List<String> optional) {
+              List<String> required, List<String> optional, long productId) {
             this.name = name;
             this.version = version;
             this.sha256 = sha256;
@@ -202,6 +203,7 @@ final class InstallerCatalog {
             this.remote = remote;
             this.required = List.copyOf(required);
             this.optional = List.copyOf(optional);
+            this.productId = productId;
         }
     }
 }

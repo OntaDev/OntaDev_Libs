@@ -96,7 +96,7 @@ final class InstallerRemoteCatalog {
 
             entries.add(new InstallerCatalog.Entry(row.pluginName, row.version, row.sha256, row.artifact,
                     row.javaMinimum, row.minecraft, material, texture, display, lore, true,
-                    row.requiredDependencies, row.optionalDependencies));
+                    row.requiredDependencies, row.optionalDependencies, row.productId));
         }
         return List.copyOf(entries);
     }
@@ -111,6 +111,7 @@ final class InstallerRemoteCatalog {
     }
 
     private static final class RemoteEntry {
+        long productId;
         String sha256;
         String artifact;
         String pluginName;

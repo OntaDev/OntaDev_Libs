@@ -53,7 +53,7 @@ class InstallerCatalogTest {
 
     private InstallerCatalog.Entry entry(Path jar, boolean remote, List<String> required) throws IOException {
         return new InstallerCatalog.Entry("Probe", "1.0", InstallerCatalog.sha256(jar), "Probe.jar",
-                11, List.of("1.16.5"), "BOOK", "", "Probe", List.of(), remote, required, List.of());
+                11, List.of("1.16.5"), "BOOK", "", "Probe", List.of(), remote, required, List.of(), 0);
     }
 
     private Path descriptor(String additional, boolean bootstrap) throws IOException {
