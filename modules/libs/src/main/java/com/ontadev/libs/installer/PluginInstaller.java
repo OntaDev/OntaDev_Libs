@@ -1,0 +1,625 @@
+package com.ontadev.libs.installer;
+
+import org.bukkit.Bukkit;
+import org.bukkit.ChatColor;
+import org.bukkit.Material;
+import org.bukkit.command.CommandSender;
+import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.entity.Player;
+import org.bukkit.event.HandlerList;
+import org.bukkit.event.Listener;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.inventory.InventoryDragEvent;
+import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.InventoryHolder;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.plugin.Plugin;
+import org.bukkit.plugin.PluginDescriptionFile;
+import org.bukkit.plugin.java.JavaPlugin;
+import com.ontadev.libs.item.PlayerHeadModel;
+import com.ontadev.libs.message.Message;
+import com.ontadev.libs.message.Placeholders;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+import java.util.logging.Level;
+import java.util.stream.Collectors;
+
+public final class PluginInstaller implements Listener, AutoCloseable {
+    private static final String PERMISSION = "ontadev.libs.installer";
+    private static final int PAGE_SIZE = 45;
+
+    private final JavaPlugin owner;
+    private final Path plugins;
+    private final Path data;
+    private final Path artifacts;
+    private final Map<String, PluginDescriptionFile> failures = new HashMap<>();
+    private final ExecutorService worker = Executors.newSingleThreadExecutor(task -> {
+        Thread thread = new Thread(task, "OntaDev-Libs-Installer");
+        thread.setDaemon(true);
+        return thread;
+    });
+
+    private final AtomicReference<Path> pending = new AtomicReference<>();
+    private volatile boolean closed;
+    private boolean busy;
+
+    private PluginInstaller(JavaPlugin owner) {
+        this.owner = owner;
+        data = owner.getDataFolder().toPath();
+        plugins = data.getParent();
+        artifacts = data.resolve("installer-artifacts");
+    }
+
+    public static PluginInstaller register(JavaPlugin owner) {
+        PluginInstaller installer = new PluginInstaller(owner);
+        if (!Files.exists(installer.data.resolve("installer.yml"))) {
+            owner.saveResource("installer.yml", false);
+        }
+        owner.getCommand("ontaplugins").setExecutor((sender, command, label, args) -> installer.open(sender));
+        owner.getServer().getPluginManager().registerEvents(installer, owner);
+        return installer;
+    }
+
+    private boolean open(CommandSender sender) {
+        if (!sender.hasPermission(PERMISSION)) {
+            sender.sendMessage("Нет права на открытие установщика.");
+            return true;
+        }
+        if (!(sender instanceof Player)) {
+            sender.sendMessage("Меню можно открыть только в игре.");
+            return true;
+        }
+        Player player = (Player) sender;
+
+        if (!setting("enabled")) {
+            player.sendMessage("Установщик выключен в installer.yml.");
+            return true;
+        }
+
+        Menu menu = new Menu("Плагины OntaDev");
+        menu.item(20, card(Material.CHEST, "&aУстановить", List.of("Бесплатные плагины")), p -> scan(p, true, 0));
+        menu.item(24, card(Material.BOOK, "&eМои плагины", List.of("Состояние, зависимости и команды")), p -> scan(p, false, 0));
+        player.openInventory(menu.inventory);
+        return true;
+    }
+
+    private void scan(Player player, boolean available, int page) {
+        Inventory original = player.getOpenInventory().getTopInventory();
+        if (busy) {
+            player.sendMessage("Установщик занят. Повтори через несколько секунд.");
+            return;
+        }
+        busy = true;
+        boolean allowNetwork = setting("allow-network");
+        player.sendMessage("Проверяю плагины…");
+        worker.execute(() -> {
+            try {
+                Map<String, PluginDescriptionFile> disk = scanDisk();
+                List<Row> candidates = available ? readCandidates(allowNetwork) : List.of();
+                reply(() -> {
+                    busy = false;
+                    if (viewing(player, original)) {
+                        showList(player, available, page, disk, candidates);
+                    }
+                });
+            } catch (Exception e) {
+                reply(() -> {
+                    busy = false;
+                    owner.getLogger().log(Level.WARNING, "Не удалось прочитать каталог или список JAR", e);
+                    if (authorized(player)) {
+                        player.sendMessage("Не удалось прочитать каталог или список JAR. Подробности в консоли.");
+                    }
+                });
+            }
+        });
+    }
+
+    private Map<String, PluginDescriptionFile> scanDisk() throws IOException {
+        Map<String, PluginDescriptionFile> result = new LinkedHashMap<>();
+        try (var files = Files.list(plugins)) {
+            for (Path jar : files.filter(p -> p.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".jar"))
+                    .sorted().collect(Collectors.toList())) {
+                try {
+                    PluginDescriptionFile descriptor = InstallerCatalog.describe(jar);
+                    result.putIfAbsent(key(descriptor.getName()), descriptor);
+                    for (String alias : descriptor.getProvides()) {
+                        result.putIfAbsent(key(alias), descriptor);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        return result;
+    }
+
+    private List<Row> readCandidates(boolean allowNetwork) throws Exception {
+        List<Row> result = new ArrayList<>();
+        for (InstallerCatalog.Entry entry : InstallerCatalog.read(data.resolve("installer-catalog.yml"))) {
+            if (entry.remote) {
+                result.add(new Row(entry, null, allowNetwork ? "" : "Сетевое скачивание отключено"));
+                continue;
+            }
+
+            try {
+                PluginDescriptionFile info = InstallerCatalog.validate(entry, artifacts.resolve(entry.artifact));
+                result.add(new Row(entry, info, ""));
+            } catch (Exception e) {
+                result.add(new Row(entry, null, "JAR отсутствует или не прошёл проверку"));
+                owner.getLogger().log(Level.WARNING, "Отклонён артефакт " + entry.name, e);
+            }
+        }
+        return result;
+    }
+
+    private void showList(Player player, boolean available, int page, Map<String, PluginDescriptionFile> disk, List<Row> candidates) {
+        Map<String, PluginDescriptionFile> installed = new LinkedHashMap<>(disk);
+        for (Plugin plugin : owner.getServer().getPluginManager().getPlugins()) {
+            installed.put(key(plugin.getName()), plugin.getDescription());
+            for (String alias : plugin.getDescription().getProvides()) {
+                installed.put(key(alias), plugin.getDescription());
+            }
+        }
+
+        List<Row> rows = new ArrayList<>();
+        if (available) {
+            for (Row row : candidates) {
+                if (!installed.containsKey(key(row.name()))) {
+                    rows.add(row);
+                }
+            }
+        } else {
+            failures.forEach(installed::putIfAbsent);
+            installed.values().stream().distinct().forEach(info -> rows.add(new Row(null, info, "")));
+            rows.sort(Comparator.comparingInt((Row row) -> failures.containsKey(key(row.name())) ? 0
+                    : enabled(row.name()) ? 2 : 1).thenComparing(Row::name));
+        }
+
+        Menu menu = new Menu(available ? "Установить плагины" : "Мои плагины");
+        int selected = Math.min(page, Math.max(0, (rows.size() - 1) / PAGE_SIZE));
+        int offset = selected * PAGE_SIZE;
+        for (int i = offset; i < Math.min(offset + PAGE_SIZE, rows.size()); i++) {
+            Row row = rows.get(i);
+            menu.item(i - offset, icon(row, installed), p -> showDetails(p, row, installed, selected, 0));
+        }
+        if (rows.isEmpty()) {
+            menu.item(22, card(Material.PAPER, "&7Нет плагинов", List.of()), null);
+        }
+        menu.item(49, card(Material.ARROW, "&eГлавное меню", List.of()), this::open);
+        if (selected > 0) {
+            menu.item(45, card(Material.ARROW, "&eПредыдущая страница", List.of()), p -> showList(p, available, selected - 1, disk, candidates));
+        }
+        if (offset + PAGE_SIZE < rows.size()) {
+            menu.item(53, card(Material.ARROW, "&eСледующая страница", List.of()), p -> showList(p, available, selected + 1, disk, candidates));
+        }
+        player.openInventory(menu.inventory);
+    }
+
+    private ItemStack icon(Row row, Map<String, PluginDescriptionFile> installed) {
+        String state = status(row, installed);
+        List<String> lore = new ArrayList<>();
+        Material material = enabled(row.name()) ? Material.EMERALD : Material.PAPER;
+        String display = "&f" + row.name();
+        String texture = "";
+        if (row.entry != null) {
+            var entry = row.entry;
+            var placeholders = Placeholders.of("plugin_name", row.name())
+                    .add("version", row.version()).add("status", state);
+            lore.addAll(placeholders.apply(entry.lore));
+            material = Material.matchMaterial(entry.material);
+            if (material == null || !material.isItem() || material.isAir()) {
+                material = Material.BOOK;
+            }
+            display = placeholders.apply(entry.displayName).stream().findFirst().orElse(row.name());
+            texture = entry.texture;
+        }
+        lore.add("&7Версия: &f" + row.version());
+        lore.add(state);
+        dependencies(row, installed).stream().limit(12).forEach(lore::add);
+        ItemStack item = card(material, display, lore);
+        if (material == Material.PLAYER_HEAD && !texture.isBlank() && texture.length() <= 4096) {
+            try {
+                Base64.getDecoder().decode(texture);
+                ItemStack head = new PlayerHeadModel().texture(texture).toItemStack();
+                ItemMeta meta = head.getItemMeta();
+                meta.setDisplayName(item.getItemMeta().getDisplayName());
+                meta.setLore(item.getItemMeta().getLore());
+                head.setItemMeta(meta);
+                return head;
+            } catch (RuntimeException ignored) {
+            }
+        }
+        return item;
+    }
+
+    private void showDetails(Player player, Row row, Map<String, PluginDescriptionFile> installed, int listPage, int page) {
+        Menu menu = new Menu("О плагине: " + row.name());
+        menu.item(4, icon(row, installed), null);
+        List<ItemStack> details = new ArrayList<>();
+        if (row.info != null) {
+            if (row.info.getDescription() != null && !row.info.getDescription().isBlank()) {
+                details.add(card(Material.PAPER, "&fОписание", List.of(row.info.getDescription())));
+            }
+            if (row.info.getCommands() != null) {
+                row.info.getCommands().forEach((name, properties) -> {
+                    List<String> lore = new ArrayList<>();
+                    for (String field : List.of("description", "usage", "permission", "aliases")) {
+                        Object value = properties == null ? null : properties.get(field);
+                        if (value != null) {
+                            lore.add(value.toString());
+                        }
+                    }
+                    details.add(card(Material.WRITABLE_BOOK, "&f/" + name, lore));
+                });
+            }
+            if (row.info.getWebsite() != null && !row.info.getWebsite().isBlank()) {
+                details.add(card(Material.MAP, "&fСайт", List.of(row.info.getWebsite())));
+            }
+        }
+        for (String dependency : dependencies(row, installed)) {
+            details.add(card(Material.IRON_NUGGET, dependency, List.of()));
+        }
+        int start = page * 36;
+        for (int i = start; i < Math.min(start + 36, details.size()); i++) {
+            menu.item(9 + i - start, details.get(i), null);
+        }
+        if (page > 0) {
+            menu.item(45, card(Material.ARROW, "&eПредыдущая страница", List.of()), p -> showDetails(p, row, installed, listPage, page - 1));
+        }
+        if (start + 36 < details.size()) {
+            menu.item(53, card(Material.ARROW, "&eСледующая страница", List.of()), p -> showDetails(p, row, installed, listPage, page + 1));
+        }
+        menu.item(49, card(Material.ARROW, "&eНазад", List.of()), p -> scan(p, row.entry != null, listPage));
+        if (row.entry != null) {
+            String blocker = blocker(row);
+            menu.item(51, card(blocker.isEmpty() ? Material.LIME_DYE : Material.BARRIER,
+                            blocker.isEmpty() ? "&aУстановить и включить" : "&cУстановка недоступна", List.of(blocker)),
+                    blocker.isEmpty() ? p -> install(p, row) : null);
+        }
+        player.openInventory(menu.inventory);
+    }
+
+    private String status(Row row, Map<String, PluginDescriptionFile> installed) {
+        if (row.entry != null) {
+            String blocker = blocker(row);
+            return blocker.isEmpty() ? "&aГотов к установке" : "&c" + blocker;
+        }
+        if (enabled(row.name())) {
+            return "&aРаботает";
+        }
+        if (failures.containsKey(key(row.name()))) {
+            return "&cОшибка загрузки. Подробности в консоли";
+        }
+        for (String dependency : row.required()) {
+            if (!enabled(dependency)) {
+                return "&cТребуется активная зависимость: " + dependency;
+            }
+        }
+        return installed.containsKey(key(row.name())) && loaded(row.name())
+                ? "&cЗагружен, но выключен" : "&cНе загружен, причина неизвестна";
+    }
+
+    private List<String> dependencies(Row row, Map<String, PluginDescriptionFile> installed) {
+        List<String> lines = new ArrayList<>();
+        for (String name : row.required()) {
+            lines.add(dependencyStatus(name, installed));
+        }
+        for (String name : row.optional()) {
+            lines.add(dependencyStatus(name, installed) + " &7(необязательная)");
+        }
+        return lines;
+    }
+
+    private String dependencyStatus(String name, Map<String, PluginDescriptionFile> installed) {
+        return name + ": " + (enabled(name) ? "&aактивна" : installed.containsKey(key(name))
+                ? "&eустановлена, но не активна" : "&cне установлена");
+    }
+
+    private String blocker(Row row) {
+        if (!row.issue.isEmpty()) {
+            return row.issue;
+        }
+        if (loaded(row.name()) || failures.containsKey(key(row.name()))) {
+            return "Плагин уже зарегистрирован или требуется перезапуск после ошибки";
+        }
+        var entry = row.entry;
+        String minecraft = Bukkit.getBukkitVersion().split("-", 2)[0];
+        if (!entry.minecraft.contains(minecraft) || Runtime.version().feature() < entry.java) {
+            return "Версия Minecraft или Java не поддерживается";
+        }
+        for (String dependency : row.required()) {
+            if (!enabled(dependency)) {
+                return "Требуется активная зависимость: " + dependency;
+            }
+        }
+        return "";
+    }
+
+    private void install(Player player, Row row) {
+        if (busy || !authorized(player)) {
+            return;
+        }
+        if (!installationAllowed(row)) {
+            player.sendMessage("Установка отключена в installer.yml.");
+            return;
+        }
+        String blocker = blocker(row);
+        if (!blocker.isEmpty()) {
+            player.sendMessage(blocker);
+            return;
+        }
+
+        busy = true;
+        Inventory original = player.getOpenInventory().getTopInventory();
+        player.sendMessage("Проверяю JAR перед установкой…");
+        worker.execute(() -> {
+            Path staged = null;
+            try {
+                if (scanDisk().containsKey(key(row.name()))) {
+                    throw new IOException("Плагин уже установлен на диске");
+                }
+                staged = Files.createTempFile(plugins, ".ontadev-install-", ".part");
+                InstallerArtifacts.fetch(row.entry, artifacts, staged);
+                var actual = InstallerCatalog.validate(row.entry, staged);
+                Path verified = staged;
+                pending.set(verified);
+                if (!reply(() -> activate(player, original, new Row(row.entry, actual, ""), verified))) {
+                    pending.compareAndSet(staged, null);
+                    Files.deleteIfExists(staged);
+                }
+            } catch (Exception e) {
+                if (staged != null) {
+                    pending.compareAndSet(staged, null);
+                    remove(staged);
+                }
+                reply(() -> {
+                    busy = false;
+                    owner.getLogger().log(Level.WARNING, "Установка отклонена: " + row.name(), e);
+                    if (authorized(player)) {
+                        player.sendMessage("Установка отклонена. Подробности в консоли.");
+                    }
+                });
+            }
+        });
+    }
+
+    private void activate(Player player, Inventory original, Row row, Path staged) {
+        Path target = plugins.resolve(row.name() + ".jar");
+        boolean published = false;
+        boolean active = false;
+        try {
+            if (!viewing(player, original) || !installationAllowed(row)) {
+                return;
+            }
+            String blocker = blocker(row);
+            if (!blocker.isEmpty()) {
+                player.sendMessage(blocker);
+                return;
+            }
+
+            Files.createLink(target, staged);
+            published = true;
+            Plugin plugin = owner.getServer().getPluginManager().loadPlugin(target.toFile());
+            if (plugin == null) {
+                throw new IllegalStateException("Сервер не загрузил JAR");
+            }
+            plugin.onLoad();
+            owner.getServer().getPluginManager().enablePlugin(plugin);
+            if (!plugin.isEnabled()) {
+                throw new IllegalStateException("Плагин не включился");
+            }
+            active = true;
+            player.sendMessage("Плагин " + row.name() + " включён без перезапуска.");
+            open(player);
+        } catch (Exception | LinkageError e) {
+            if (published) {
+                failures.put(key(row.name()), row.info);
+            }
+            owner.getLogger().log(Level.WARNING, "Не удалось включить " + row.name(), e);
+            if (authorized(player)) {
+                player.sendMessage("Плагин не включился. Подробности в консоли.");
+            }
+        } finally {
+            if (published && !active) {
+                remove(target);
+            }
+            pending.compareAndSet(staged, null);
+            remove(staged);
+            busy = false;
+        }
+    }
+
+    private void remove(Path path) {
+        try {
+            Files.deleteIfExists(path);
+        } catch (IOException e) {
+            owner.getLogger().log(Level.SEVERE, "Не удалось убрать файл установщика: " + path.getFileName(), e);
+        }
+    }
+
+    private boolean setting(String name) {
+        return YamlConfiguration.loadConfiguration(data.resolve("installer.yml").toFile()).getBoolean(name);
+    }
+
+    private boolean installationAllowed(Row row) {
+        return setting("enabled") && (!row.entry.remote || setting("allow-network"));
+    }
+
+    private boolean enabled(String name) {
+        Plugin plugin = find(name);
+        return plugin != null && plugin.isEnabled();
+    }
+
+    private boolean loaded(String name) {
+        return find(name) != null;
+    }
+
+    private Plugin find(String name) {
+        for (Plugin plugin : owner.getServer().getPluginManager().getPlugins()) {
+            if (plugin.getName().equalsIgnoreCase(name)
+                    || plugin.getDescription().getProvides().stream().anyMatch(name::equalsIgnoreCase)) {
+                return plugin;
+            }
+        }
+        return null;
+    }
+
+    private static String key(String name) {
+        return name.toLowerCase(Locale.ROOT);
+    }
+
+    private boolean reply(Runnable callback) {
+        if (closed) {
+            return false;
+        }
+        try {
+            owner.getServer().getScheduler().runTask(owner, callback);
+            return true;
+        } catch (IllegalStateException | IllegalArgumentException e) {
+            if (!closed && owner.isEnabled()) {
+                throw e;
+            }
+            return false;
+        }
+    }
+
+    private boolean authorized(Player player) {
+        return !closed && player.isOnline() && player.hasPermission(PERMISSION);
+    }
+
+    private boolean viewing(Player player, Inventory from) {
+        return authorized(player) && player.getOpenInventory().getTopInventory() == from;
+    }
+
+    private static ItemStack card(Material material, String display, List<String> lore) {
+        ItemStack item = new ItemStack(material);
+        ItemMeta meta = item.getItemMeta();
+        meta.setDisplayName(render(display, 160));
+        meta.setLore(lore.stream().filter(line -> !line.isBlank()).limit(24)
+                .map(line -> render(line, 240)).collect(Collectors.toList()));
+        item.setItemMeta(meta);
+        return item;
+    }
+
+    private static String render(String text, int limit) {
+        String bounded = text.replace('\n', ' ').replace('\r', ' ');
+        if (bounded.length() > limit) {
+            bounded = bounded.substring(0, limit);
+        }
+        String rendered = new Message(bounded).getFirstStringParsed();
+        return ChatColor.translateAlternateColorCodes('&', rendered);
+    }
+
+    @EventHandler
+    public void onClick(InventoryClickEvent event) {
+        if (!(event.getView().getTopInventory().getHolder() instanceof Menu)) {
+            return;
+        }
+        event.setCancelled(true);
+
+        if (!(event.getWhoClicked() instanceof Player) || !event.getClick().isLeftClick()
+                || event.isShiftClick() || event.getRawSlot() < 0 || event.getRawSlot() >= 54) {
+            return;
+        }
+        Player player = (Player) event.getWhoClicked();
+        if (!authorized(player)) {
+            return;
+        }
+        Inventory original = event.getView().getTopInventory();
+        Consumer<Player> action = ((Menu) original.getHolder()).actions.get(event.getRawSlot());
+        if (action != null) {
+            reply(() -> {
+                if (viewing(player, original)) {
+                    action.accept(player);
+                }
+            });
+        }
+    }
+
+    @EventHandler
+    public void onDrag(InventoryDragEvent event) {
+        if (event.getView().getTopInventory().getHolder() instanceof Menu) {
+            event.setCancelled(true);
+        }
+    }
+
+    @Override
+    public void close() {
+        closed = true;
+        worker.shutdownNow();
+        Path staged = pending.getAndSet(null);
+        if (staged != null) {
+            remove(staged);
+        }
+        HandlerList.unregisterAll(this);
+        for (Player player : owner.getServer().getOnlinePlayers()) {
+            if (player.getOpenInventory().getTopInventory().getHolder() instanceof Menu) {
+                player.closeInventory();
+            }
+        }
+    }
+
+    private static final class Menu implements InventoryHolder {
+        final Inventory inventory;
+        final Map<Integer, Consumer<Player>> actions = new HashMap<>();
+
+        private Menu(String title) {
+            inventory = Bukkit.createInventory(this, 54, title);
+        }
+
+        void item(int slot, ItemStack item, Consumer<Player> action) {
+            inventory.setItem(slot, item);
+            if (action != null) {
+                actions.put(slot, action);
+            }
+        }
+
+        @Override
+        public Inventory getInventory() {
+            return inventory;
+        }
+    }
+
+    private static final class Row {
+        final InstallerCatalog.Entry entry;
+        final PluginDescriptionFile info;
+        final String issue;
+
+        Row(InstallerCatalog.Entry entry, PluginDescriptionFile info, String issue) {
+            this.entry = entry;
+            this.info = info;
+            this.issue = issue;
+        }
+
+        List<String> required() {
+            return info == null ? entry.required : info.getDepend();
+        }
+
+        List<String> optional() {
+            return info == null ? entry.optional : info.getSoftDepend();
+        }
+
+        String name() {
+            return entry == null ? info.getName() : entry.name;
+        }
+
+        String version() {
+            return entry == null ? info.getVersion() : entry.version;
+        }
+    }
+}
