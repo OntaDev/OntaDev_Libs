@@ -1,2 +1,3 @@
 enabled: false
 allow-network: false
+trusted-sha256: []

@@ -33,6 +33,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicReference;
@@ -107,11 +108,12 @@ public final class PluginInstaller implements Listener, AutoCloseable {
         }
         busy = true;
         boolean allowNetwork = setting("allow-network");
+        Set<String> trusted = trustedHashes();
         player.sendMessage("Проверяю плагины…");
         worker.execute(() -> {
             try {
                 Map<String, PluginDescriptionFile> disk = scanDisk();
-                List<Row> candidates = available ? readCandidates(allowNetwork) : List.of();
+                List<Row> candidates = available ? readCandidates(allowNetwork, trusted) : List.of();
                 reply(() -> {
                     busy = false;
                     if (viewing(player, original)) {
@@ -148,11 +150,13 @@ public final class PluginInstaller implements Listener, AutoCloseable {
         return result;
     }
 
-    private List<Row> readCandidates(boolean allowNetwork) throws Exception {
+    private List<Row> readCandidates(boolean allowNetwork, Set<String> trusted) throws Exception {
         List<Row> result = new ArrayList<>();
         for (InstallerCatalog.Entry entry : InstallerCatalog.read(data.resolve("installer-catalog.yml"))) {
             if (entry.remote) {
-                result.add(new Row(entry, null, allowNetwork ? "" : "Сетевое скачивание отключено"));
+                String denied = !allowNetwork ? "Сетевое скачивание отключено" : !trusted.contains(entry.sha256)
+                        ? "SHA-256 не разрешён владельцем сервера" : "";
+                result.add(new Row(entry, null, denied));
                 continue;
             }
 
@@ -162,6 +166,17 @@ public final class PluginInstaller implements Listener, AutoCloseable {
             } catch (Exception e) {
                 result.add(new Row(entry, null, "JAR отсутствует или не прошёл проверку"));
                 owner.getLogger().log(Level.WARNING, "Отклонён артефакт " + entry.name, e);
+            }
+        }
+        if (allowNetwork && !trusted.isEmpty()) {
+            try {
+                for (InstallerCatalog.Entry entry : InstallerRemoteCatalog.fetch(trusted)) {
+                    if (result.stream().noneMatch(row -> row.name().equalsIgnoreCase(entry.name))) {
+                        result.add(new Row(entry, null, ""));
+                    }
+                }
+            } catch (IOException e) {
+                owner.getLogger().log(Level.WARNING, "Не удалось получить сетевой каталог. Доступны локальные записи.", e);
             }
         }
         return result;
@@ -456,8 +471,15 @@ public final class PluginInstaller implements Listener, AutoCloseable {
         return YamlConfiguration.loadConfiguration(data.resolve("installer.yml").toFile()).getBoolean(name);
     }
 
+    private Set<String> trustedHashes() {
+        return YamlConfiguration.loadConfiguration(data.resolve("installer.yml").toFile())
+                .getStringList("trusted-sha256").stream().filter(InstallerCatalog::validHash)
+                .collect(Collectors.toUnmodifiableSet());
+    }
+
     private boolean installationAllowed(Row row) {
-        return setting("enabled") && (!row.entry.remote || setting("allow-network"));
+        return setting("enabled") && (!row.entry.remote || (setting("allow-network")
+                && trustedHashes().contains(row.entry.sha256)));
     }
 
     private boolean enabled(String name) {
