@@ -88,7 +88,7 @@ final class InstallerRemoteCatalog {
             }
 
             RemoteItem item = row.item;
-            String material = item == null ? "BOOK" : bounded(item.material, 80, "BOOK");
+            String material = item == null ? "AUTO" : bounded(item.material, 80, "AUTO");
             String texture = item == null ? "" : bounded(item.textureValue, 4096, "");
             String display = item == null ? "&a<plugin_name>" : bounded(item.displayName, 160, "&a<plugin_name>");
             List<String> lore = item == null || item.lore == null ? List.of()

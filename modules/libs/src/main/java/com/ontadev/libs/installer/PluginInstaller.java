@@ -281,7 +281,7 @@ public final class PluginInstaller implements Listener, AutoCloseable {
         List<String> lore = new ArrayList<>();
         Material material = style.icon;
         String display = style.title;
-        String texture = "";
+        String texture = style.texture;
         boolean customStatus = false;
         if (row.entry != null) {
             var entry = row.entry;
@@ -289,14 +289,16 @@ public final class PluginInstaller implements Listener, AutoCloseable {
                     .add("version", row.version()).add("status", state);
             lore.addAll(placeholders.apply(entry.lore));
             customStatus = entry.lore.stream().anyMatch(line -> line.contains("<status>"));
-            Material configured = Material.matchMaterial(entry.material);
-            if (configured != null && configured.isItem() && !configured.isAir()) {
-                material = configured;
+            if (!entry.material.equalsIgnoreCase("AUTO")) {
+                Material configured = Material.matchMaterial(entry.material);
+                if (configured != null && configured.isItem() && !configured.isAir()) {
+                    material = configured;
+                    texture = entry.texture;
+                }
             }
             if (!entry.displayName.equals("&a<plugin_name>") && !entry.displayName.equals("<plugin_name>")) {
                 display = placeholders.apply(entry.displayName).stream().findFirst().orElse(style.title);
             }
-            texture = entry.texture;
         }
 
         if (lore.stream().noneMatch(line -> !line.isBlank() && !isVersionLine(line) && !line.equals(state))) {

@@ -69,7 +69,7 @@ final class InstallerCatalog {
             }
 
             entries.add(new Entry(name, version, hash, artifact, java, minecraft,
-                    row.getString("item.material", "BOOK"), row.getString("item.texture-value", ""),
+                    row.getString("item.material", "AUTO"), row.getString("item.texture-value", ""),
                     row.getString("item.display-name", "&a<plugin_name>"), row.getStringList("item.lore"),
                     row.getBoolean("remote"), dependencyNames(row, "required-dependencies"),
                     dependencyNames(row, "optional-dependencies")));

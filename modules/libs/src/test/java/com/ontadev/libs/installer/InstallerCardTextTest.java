@@ -12,11 +12,20 @@ class InstallerCardTextTest {
     void knownCardsHaveAConcreteDescriptionAndUnknownPluginsKeepTheirName() {
         var shulkers = InstallerCardText.style("OntaDev_Shulkers", Material.BOOK);
         var other = InstallerCardText.style("ThirdParty", Material.PAPER);
-        assertEquals(Material.SHULKER_BOX, shulkers.icon);
+        assertEquals(Material.PURPLE_SHULKER_BOX, shulkers.icon);
         assertTrue(shulkers.description.get(0).contains("из инвентаря"));
         assertEquals("ThirdParty", new Message(other.title).getFirstStringParsed());
         assertTrue(other.description.isEmpty());
         assertEquals(Material.PAPER, other.icon);
+    }
+
+    @Test
+    void magnetUsesTheSameHeadAsTheActualItem() {
+        var magnet = InstallerCardText.style("OntaDev_Magnet", Material.BOOK);
+        assertEquals(Material.PLAYER_HEAD, magnet.icon);
+        String payload = new String(java.util.Base64.getDecoder().decode(magnet.texture),
+                java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(payload.contains("textures.minecraft.net/texture/aba8ebc4c6a81730947499bf7e1d5e73fed6c1bb2c051e96d35eb16d24610e7"));
     }
 
     @Test
