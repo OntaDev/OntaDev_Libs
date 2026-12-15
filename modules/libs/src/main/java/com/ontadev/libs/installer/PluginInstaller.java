@@ -249,7 +249,7 @@ public final class PluginInstaller implements Listener, AutoCloseable {
             }
         } else {
             failures.forEach(installed::putIfAbsent);
-            installed.values().stream().distinct().forEach(info -> rows.add(new Row(null, info, "")));
+            installedCards(installed).forEach(info -> rows.add(new Row(null, info, "")));
             rows.sort(Comparator.comparingInt((Row row) -> failures.containsKey(key(row.name())) ? 0
                     : enabled(row.name()) ? 2 : 1).thenComparing(Row::name));
         }
@@ -280,6 +280,15 @@ public final class PluginInstaller implements Listener, AutoCloseable {
             menu.item(53, card(Material.ARROW, "&eСледующая страница", List.of()), p -> showList(p, available, selected + 1, disk, candidates));
         }
         player.openInventory(menu.inventory);
+    }
+
+    static List<PluginDescriptionFile> installedCards(Map<String, PluginDescriptionFile> installed) {
+        return installed.values().stream().distinct().filter(info -> {
+            String name = key(info.getName());
+            String main = info.getMain();
+            return (name.startsWith("ontadev_") && main.startsWith("com.ontadev."))
+                    || (name.startsWith("ppfss_") && main.startsWith("com.ppfss."));
+        }).collect(Collectors.toList());
     }
 
     private ItemStack icon(Row row, Map<String, PluginDescriptionFile> installed, boolean showAction) {
