@@ -25,9 +25,10 @@ final class InstallerRemoteCatalog {
     private InstallerRemoteCatalog() {
     }
 
-    static List<InstallerCatalog.Entry> fetch(Set<String> trusted) throws IOException {
-        if (trusted.isEmpty()) {
-            return List.of();
+    static Catalog fetch(Set<String> trusted, String publicKey) throws IOException {
+        boolean signedMode = !publicKey.isBlank();
+        if (!signedMode && trusted.isEmpty()) {
+            return new Catalog(List.of(), 0);
         }
 
         HttpsURLConnection connection = (HttpsURLConnection) CATALOG.toURL().openConnection(Proxy.NO_PROXY);
@@ -52,7 +53,11 @@ final class InstallerRemoteCatalog {
                     }
                     out.write(buffer, 0, count);
                 }
-                return parse(out.toString(StandardCharsets.UTF_8), trusted);
+                byte[] raw = out.toByteArray();
+                long expires = signedMode ? InstallerCatalogSignature.verify(raw, publicKey,
+                        connection.getHeaderField(InstallerCatalogSignature.EXPIRY_HEADER),
+                        connection.getHeaderField(InstallerCatalogSignature.SIGNATURE_HEADER)) : 0;
+                return new Catalog(parse(new String(raw, StandardCharsets.UTF_8), trusted, signedMode), expires);
             }
         } finally {
             connection.disconnect();
@@ -60,6 +65,10 @@ final class InstallerRemoteCatalog {
     }
 
     static List<InstallerCatalog.Entry> parse(String json, Set<String> trusted) throws IOException {
+        return parse(json, trusted, false);
+    }
+
+    private static List<InstallerCatalog.Entry> parse(String json, Set<String> trusted, boolean verified) throws IOException {
         RemoteEntry[] records;
         try {
             records = new Gson().fromJson(json, RemoteEntry[].class);
@@ -73,7 +82,7 @@ final class InstallerRemoteCatalog {
         List<InstallerCatalog.Entry> entries = new ArrayList<>();
         Set<String> names = new HashSet<>();
         for (RemoteEntry row : records) {
-            if (row == null || !row.enabled || row.sha256 == null || !trusted.contains(row.sha256)) {
+            if (row == null || !row.enabled || row.sha256 == null || (!verified && !trusted.contains(row.sha256))) {
                 continue;
             }
 
@@ -108,6 +117,16 @@ final class InstallerRemoteCatalog {
 
     private static String bounded(String value, int limit, String fallback) {
         return value == null || value.length() > limit ? fallback : value;
+    }
+
+    static final class Catalog {
+        final List<InstallerCatalog.Entry> entries;
+        final long expires;
+
+        Catalog(List<InstallerCatalog.Entry> entries, long expires) {
+            this.entries = entries;
+            this.expires = expires;
+        }
     }
 
     private static final class RemoteEntry {

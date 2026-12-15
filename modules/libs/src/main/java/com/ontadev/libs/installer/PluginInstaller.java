@@ -154,11 +154,13 @@ public final class PluginInstaller implements Listener, AutoCloseable {
         busy = true;
         boolean allowNetwork = setting("allow-network");
         Set<String> trusted = trustedHashes();
+        String publicKey = catalogPublicKey();
+        String minecraft = Bukkit.getBukkitVersion().split("-", 2)[0];
         player.sendMessage("Проверяю плагины…");
         worker.execute(() -> {
             try {
                 Map<String, PluginDescriptionFile> disk = scanDisk();
-                List<Row> candidates = available ? readCandidates(allowNetwork, trusted) : List.of();
+                List<Row> candidates = available ? readCandidates(allowNetwork, trusted, publicKey, minecraft) : List.of();
                 reply(() -> {
                     busy = false;
                     if (viewing(player, original)) {
@@ -195,7 +197,7 @@ public final class PluginInstaller implements Listener, AutoCloseable {
         return result;
     }
 
-    private List<Row> readCandidates(boolean allowNetwork, Set<String> trusted) throws Exception {
+    private List<Row> readCandidates(boolean allowNetwork, Set<String> trusted, String publicKey, String minecraft) throws Exception {
         List<Row> result = new ArrayList<>();
         for (InstallerCatalog.Entry entry : InstallerCatalog.read(data.resolve("installer-catalog.yml"))) {
             if (entry.remote) {
@@ -213,11 +215,13 @@ public final class PluginInstaller implements Listener, AutoCloseable {
                 owner.getLogger().log(Level.WARNING, "Отклонён артефакт " + entry.name, e);
             }
         }
-        if (allowNetwork && !trusted.isEmpty()) {
+        if (allowNetwork && (!trusted.isEmpty() || !publicKey.isBlank())) {
             try {
-                for (InstallerCatalog.Entry entry : InstallerRemoteCatalog.fetch(trusted)) {
-                    if (result.stream().noneMatch(row -> row.name().equalsIgnoreCase(entry.name))) {
-                        result.add(new Row(entry, null, ""));
+                var catalog = InstallerRemoteCatalog.fetch(trusted, publicKey);
+                for (InstallerCatalog.Entry entry : catalog.entries) {
+                    if (entry.minecraft.contains(minecraft) && entry.java <= Runtime.version().feature()
+                            && result.stream().noneMatch(row -> row.name().equalsIgnoreCase(entry.name))) {
+                        result.add(new Row(entry, null, "", publicKey, catalog.expires));
                     }
                 }
             } catch (IOException e) {
@@ -529,7 +533,7 @@ public final class PluginInstaller implements Listener, AutoCloseable {
                 var actual = InstallerCatalog.validate(row.entry, staged);
                 Path verified = staged;
                 pending.set(verified);
-                if (!reply(() -> activate(player, original, new Row(row.entry, actual, ""), verified))) {
+                if (!reply(() -> activate(player, original, new Row(row.entry, actual, "", row.signingKey, row.expires), verified))) {
                     pending.compareAndSet(staged, null);
                     Files.deleteIfExists(staged);
                 }
@@ -613,9 +617,22 @@ public final class PluginInstaller implements Listener, AutoCloseable {
                 .collect(Collectors.toUnmodifiableSet());
     }
 
+    private String catalogPublicKey() {
+        return YamlConfiguration.loadConfiguration(data.resolve("installer.yml").toFile())
+                .getString("catalog-public-key", "").strip();
+    }
+
     private boolean installationAllowed(Row row) {
-        return setting("enabled") && (!row.entry.remote || (setting("allow-network")
-                && trustedHashes().contains(row.entry.sha256)));
+        if (!setting("enabled")) return false;
+        if (!row.entry.remote) return true;
+        if (!setting("allow-network")) return false;
+
+        if (row.expires > 0) {
+            return row.expires > java.time.Instant.now().getEpochSecond() && row.signingKey.equals(catalogPublicKey());
+        }
+        // Manual local remote rows can still explicitly pin a digest. A bare response
+        // obtained before enabling key mode must not retain permission to install.
+        return (row.signingKey == null || catalogPublicKey().isBlank()) && trustedHashes().contains(row.entry.sha256);
     }
 
     private boolean enabled(String name) {
@@ -769,11 +786,19 @@ public final class PluginInstaller implements Listener, AutoCloseable {
         final InstallerCatalog.Entry entry;
         final PluginDescriptionFile info;
         final String issue;
+        final String signingKey;
+        final long expires;
 
         Row(InstallerCatalog.Entry entry, PluginDescriptionFile info, String issue) {
+            this(entry, info, issue, null, 0);
+        }
+
+        Row(InstallerCatalog.Entry entry, PluginDescriptionFile info, String issue, String signingKey, long expires) {
             this.entry = entry;
             this.info = info;
             this.issue = issue;
+            this.signingKey = signingKey;
+            this.expires = expires;
         }
 
         List<String> required() {
