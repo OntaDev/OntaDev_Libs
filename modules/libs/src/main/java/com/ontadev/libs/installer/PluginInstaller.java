@@ -50,6 +50,10 @@ public final class PluginInstaller implements Listener, AutoCloseable {
     private static final String MARKET = "Каталог плагинов";
     private static final String INSTALLED = "Мои плагины";
 
+    private enum View {
+        MARKET, ALL, INSTALLED
+    }
+
     private final JavaPlugin owner;
     private final Path plugins;
     private final Path data;
@@ -116,11 +120,11 @@ public final class PluginInstaller implements Listener, AutoCloseable {
             switch (args[0].toLowerCase(Locale.ROOT)) {
                 case "market":
                 case "shop":
-                    scan(player, true, 0);
+                    scan(player, View.MARKET, 0);
                     return true;
                 case "installed":
                 case "my":
-                    scan(player, false, 0);
+                    scan(player, View.INSTALLED, 0);
                     return true;
                 default:
                     break;
@@ -135,9 +139,9 @@ public final class PluginInstaller implements Listener, AutoCloseable {
         menu.frame();
         menu.item(4, card(Material.NETHER_STAR, "&aПлагины OntaDev", List.of()), null);
         menu.item(21, card(Material.CHEST, "&a" + MARKET,
-                List.of("&7Бесплатные плагины для этого сервера", "", "&aОткрыть →")), p -> scan(p, true, 0));
+                List.of("&7Бесплатные плагины для этого сервера", "", "&aОткрыть →")), p -> scan(p, View.MARKET, 0));
         menu.item(23, card(Material.BOOK, "&fМои плагины",
-                List.of("&7Состояние, зависимости и команды", "", "&aОткрыть →")), p -> scan(p, false, 0));
+                List.of("&7Состояние, зависимости и команды", "", "&aОткрыть →")), p -> scan(p, View.INSTALLED, 0));
         menu.item(47, card(Material.MAP, "&fСайт OntaDev", List.of("&7Открыть ссылку")),
                 p -> openWebsite(p, "", 0, "Каталог плагинов"));
         menu.item(49, card(Material.BARRIER, "&7Закрыть", List.of()), Player::closeInventory);
@@ -145,7 +149,7 @@ public final class PluginInstaller implements Listener, AutoCloseable {
         return true;
     }
 
-    private void scan(Player player, boolean available, int page) {
+    private void scan(Player player, View view, int page) {
         Inventory original = player.getOpenInventory().getTopInventory();
         if (busy) {
             player.sendMessage("Идёт проверка. Попробуй через пару секунд.");
@@ -160,11 +164,20 @@ public final class PluginInstaller implements Listener, AutoCloseable {
         worker.execute(() -> {
             try {
                 Map<String, PluginDescriptionFile> disk = scanDisk();
-                List<Row> candidates = available ? readCandidates(allowNetwork, trusted, publicKey, minecraft) : List.of();
+                List<Row> candidates = List.of();
+                try {
+                    candidates = readCandidates(allowNetwork, trusted, publicKey, minecraft);
+                } catch (Exception e) {
+                    if (view != View.INSTALLED) {
+                        throw e;
+                    }
+                    owner.getLogger().log(Level.WARNING, "Названия из каталога недоступны", e);
+                }
+                List<Row> catalog = candidates;
                 reply(() -> {
                     busy = false;
                     if (viewing(player, original)) {
-                        showList(player, available, page, disk, candidates);
+                        showList(player, view, page, disk, catalog);
                     }
                 });
             } catch (Exception e) {
@@ -198,40 +211,47 @@ public final class PluginInstaller implements Listener, AutoCloseable {
     }
 
     private List<Row> readCandidates(boolean allowNetwork, Set<String> trusted, String publicKey, String minecraft) throws Exception {
-        List<Row> result = new ArrayList<>();
+        Map<String, Row> result = new LinkedHashMap<>();
         for (InstallerCatalog.Entry entry : InstallerCatalog.read(data.resolve("installer-catalog.yml"))) {
             if (entry.remote) {
                 String denied = !allowNetwork ? "Сетевое скачивание отключено" : !trusted.contains(entry.sha256)
                         ? "SHA-256 не разрешён владельцем сервера" : "";
-                result.add(new Row(entry, null, denied));
+                result.put(key(entry.name), new Row(entry, null, denied));
                 continue;
             }
 
             try {
                 PluginDescriptionFile info = InstallerCatalog.validate(entry, artifacts.resolve(entry.artifact));
-                result.add(new Row(entry, info, ""));
+                result.put(key(entry.name), new Row(entry, info, ""));
             } catch (Exception e) {
-                result.add(new Row(entry, null, "JAR отсутствует или не прошёл проверку"));
+                result.put(key(entry.name), new Row(entry, null, "JAR отсутствует или не прошёл проверку"));
                 owner.getLogger().log(Level.WARNING, "Отклонён артефакт " + entry.name, e);
             }
         }
         if (allowNetwork && (!trusted.isEmpty() || !publicKey.isBlank())) {
             try {
                 var catalog = InstallerRemoteCatalog.fetch(trusted, publicKey);
-                for (InstallerCatalog.Entry entry : catalog.entries) {
-                    if (entry.minecraft.contains(minecraft) && entry.java <= Runtime.version().feature()
-                            && result.stream().noneMatch(row -> row.name().equalsIgnoreCase(entry.name))) {
-                        result.add(new Row(entry, null, "", publicKey, catalog.expires));
+                Set<String> approved = catalog.entries.stream().map(entry -> key(entry.name)).collect(Collectors.toSet());
+                for (InstallerCatalog.Entry entry : catalog.presentation) {
+                    if (entry.minecraft.contains(minecraft) && entry.java <= Runtime.version().feature()) {
+                        result.compute(key(entry.name), (name, local) -> {
+                            if (local != null) {
+                                return new Row(local.entry, local.info, local.issue, local.signingKey, local.expires, entry);
+                            }
+                            String denied = approved.contains(name) ? "" : "SHA-256 не разрешён владельцем сервера";
+                            return new Row(entry, null, denied, publicKey, catalog.expires);
+                        });
                     }
                 }
             } catch (IOException e) {
                 owner.getLogger().log(Level.WARNING, "Не удалось получить сетевой каталог. Доступны локальные записи.", e);
             }
         }
-        return result;
+        return List.copyOf(result.values());
     }
 
-    private void showList(Player player, boolean available, int page, Map<String, PluginDescriptionFile> disk, List<Row> candidates) {
+    private void showList(Player player, View view, int page, Map<String, PluginDescriptionFile> disk, List<Row> candidates) {
+        boolean market = view != View.INSTALLED;
         Map<String, PluginDescriptionFile> installed = new LinkedHashMap<>(disk);
         for (Plugin plugin : owner.getServer().getPluginManager().getPlugins()) {
             installed.put(key(plugin.getName()), plugin.getDescription());
@@ -241,43 +261,55 @@ public final class PluginInstaller implements Listener, AutoCloseable {
         }
 
         List<Row> rows = new ArrayList<>();
-        if (available) {
+        if (market) {
             for (Row row : candidates) {
-                if (!installed.containsKey(key(row.name()))) {
+                PluginDescriptionFile current = installed.get(key(row.name()));
+                if (current == null) {
                     rows.add(row);
+                } else if (view == View.ALL) {
+                    rows.add(new Row(current, row.presentation));
                 }
             }
         } else {
             failures.forEach(installed::putIfAbsent);
-            installedCards(installed).forEach(info -> rows.add(new Row(null, info, "")));
+            Map<String, InstallerCatalog.Entry> appearances = new HashMap<>();
+            candidates.forEach(row -> appearances.putIfAbsent(key(row.name()), row.presentation));
+            installedCards(installed).forEach(info -> rows.add(new Row(info, appearances.get(key(info.getName())))));
             rows.sort(Comparator.comparingInt((Row row) -> failures.containsKey(key(row.name())) ? 0
                     : enabled(row.name()) ? 2 : 1).thenComparing(Row::name));
         }
 
-        Menu menu = new Menu(available ? MARKET : INSTALLED);
+        Menu menu = new Menu(market ? MARKET : INSTALLED);
         menu.frame();
         int lastPage = Math.max(0, (rows.size() - 1) / PAGE_SIZE);
         int selected = Math.min(page, lastPage);
         int offset = selected * PAGE_SIZE;
-        menu.item(4, card(available ? Material.CHEST : Material.BOOK,
-                available ? "&a" + MARKET : "&f" + INSTALLED,
+        menu.item(4, card(market ? Material.CHEST : Material.BOOK,
+                market ? "&a" + MARKET : "&f" + INSTALLED,
                 List.of("&7Плагинов: &f" + rows.size(), "&7Страница &f" + (selected + 1) + "/" + (lastPage + 1))), null);
         for (int i = offset; i < Math.min(offset + PAGE_SIZE, rows.size()); i++) {
             Row row = rows.get(i);
-            menu.item(contentSlot(i - offset), icon(row, installed, true), p -> showDetails(p, row, installed, selected, 0));
+            menu.item(contentSlot(i - offset), icon(row, installed, view, true), p -> showDetails(p, row, installed, view, selected, 0));
         }
         if (rows.isEmpty()) {
             menu.item(22, card(Material.PAPER, "&7Список пока пуст",
-                    List.of(available ? "&7Нет доступных плагинов для установки." : "&7Не найдено установленных плагинов.")), null);
+                    List.of(view == View.MARKET ? "&7Нет доступных плагинов для установки."
+                            : view == View.ALL ? "&7Каталог пуст." : "&7Не найдено установленных плагинов.")), null);
         }
-        menu.item(46, tab(Material.CHEST, MARKET, available), available ? null : p -> scan(p, true, 0));
+        menu.item(46, tab(Material.CHEST, MARKET, market), market ? null : p -> scan(p, View.MARKET, 0));
+        if (market) {
+            boolean all = view == View.ALL;
+            menu.item(48, card(Material.HOPPER, all ? "&aПоказаны все" : "&aТолько неустановленные",
+                    List.of(all ? "&7ЛКМ: скрыть установленные" : "&7ЛКМ: показать все плагины каталога")),
+                    p -> showList(p, all ? View.MARKET : View.ALL, 0, disk, candidates));
+        }
         menu.item(49, card(Material.COMPASS, "&fГлавное меню", List.of()), this::open);
-        menu.item(52, tab(Material.BOOK, "Мои плагины", !available), available ? p -> scan(p, false, 0) : null);
+        menu.item(52, tab(Material.BOOK, "Мои плагины", !market), market ? p -> scan(p, View.INSTALLED, 0) : null);
         if (selected > 0) {
-            menu.item(45, card(Material.ARROW, "&eПредыдущая страница", List.of()), p -> showList(p, available, selected - 1, disk, candidates));
+            menu.item(45, card(Material.ARROW, "&eПредыдущая страница", List.of()), p -> showList(p, view, selected - 1, disk, candidates));
         }
         if (offset + PAGE_SIZE < rows.size()) {
-            menu.item(53, card(Material.ARROW, "&eСледующая страница", List.of()), p -> showList(p, available, selected + 1, disk, candidates));
+            menu.item(53, card(Material.ARROW, "&eСледующая страница", List.of()), p -> showList(p, view, selected + 1, disk, candidates));
         }
         player.openInventory(menu.inventory);
     }
@@ -291,19 +323,22 @@ public final class PluginInstaller implements Listener, AutoCloseable {
         }).collect(Collectors.toList());
     }
 
-    private ItemStack icon(Row row, Map<String, PluginDescriptionFile> installed, boolean showAction) {
+    private ItemStack icon(Row row, Map<String, PluginDescriptionFile> installed, View view, boolean showAction) {
         String state = status(row, installed);
         var style = InstallerCardText.style(row.name(), Material.BOOK);
         List<String> lore = new ArrayList<>();
         Material material = style.icon;
-        String display = style.title;
+        String display = row.title(state);
         String texture = style.texture;
         boolean customStatus = false;
-        if (row.entry != null) {
-            var entry = row.entry;
+        if (row.presentation != null) {
+            var entry = row.presentation;
             var placeholders = Placeholders.of("plugin_name", row.name())
                     .add("version", row.version()).add("status", state);
             lore.addAll(placeholders.apply(entry.lore));
+            if (row.entry == null) {
+                lore.removeIf(PluginInstaller::isVersionLine);
+            }
             customStatus = entry.lore.stream().anyMatch(line -> line.contains("<status>"));
             if (!entry.material.equalsIgnoreCase("AUTO")) {
                 Material configured = Material.matchMaterial(entry.material);
@@ -311,9 +346,6 @@ public final class PluginInstaller implements Listener, AutoCloseable {
                     material = configured;
                     texture = entry.texture;
                 }
-            }
-            if (!entry.displayName.equals("&a<plugin_name>") && !entry.displayName.equals("<plugin_name>")) {
-                display = placeholders.apply(entry.displayName).stream().findFirst().orElse(style.title);
             }
         }
 
@@ -334,6 +366,9 @@ public final class PluginInstaller implements Listener, AutoCloseable {
         }
         if (!customStatus) {
             lore.add(state);
+        }
+        if (view == View.ALL && row.entry == null) {
+            lore.add(InstallerCardText.LABEL + "Уже установлен");
         }
         List<String> dependencies = dependencies(row, installed);
         if (!dependencies.isEmpty()) {
@@ -368,10 +403,11 @@ public final class PluginInstaller implements Listener, AutoCloseable {
         return !line.isBlank() && new Message(line).getFirstStringParsed().startsWith("Версия:");
     }
 
-    private void showDetails(Player player, Row row, Map<String, PluginDescriptionFile> installed, int listPage, int page) {
-        Menu menu = new Menu(row.name());
+    private void showDetails(Player player, Row row, Map<String, PluginDescriptionFile> installed, View view, int listPage, int page) {
+        String title = new Message(row.title(status(row, installed))).getFirstStringParsed();
+        Menu menu = new Menu(title);
         menu.frame();
-        menu.item(4, icon(row, installed, false), null);
+        menu.item(4, icon(row, installed, view, false), null);
         List<ItemStack> details = new ArrayList<>();
         for (String dependency : dependencies(row, installed)) {
             details.add(card(Material.IRON_NUGGET, dependency, List.of("&7Зависимость")));
@@ -401,15 +437,15 @@ public final class PluginInstaller implements Listener, AutoCloseable {
             menu.item(contentSlot(i - start), details.get(i), null);
         }
         if (page > 0) {
-            menu.item(45, card(Material.ARROW, "&eПредыдущая страница", List.of()), p -> showDetails(p, row, installed, listPage, page - 1));
+            menu.item(45, card(Material.ARROW, "&eПредыдущая страница", List.of()), p -> showDetails(p, row, installed, view, listPage, page - 1));
         }
         if (start + PAGE_SIZE < details.size()) {
-            menu.item(53, card(Material.ARROW, "&eСледующая страница", List.of()), p -> showDetails(p, row, installed, listPage, page + 1));
+            menu.item(53, card(Material.ARROW, "&eСледующая страница", List.of()), p -> showDetails(p, row, installed, view, listPage, page + 1));
         }
         menu.item(47, card(Material.MAP, "&fОткрыть на сайте", List.of("&7Страница плагина или каталог OntaDev")),
-                p -> openWebsite(p, row.name(), row.entry == null ? 0 : row.entry.productId,
-                        new Message(InstallerCardText.style(row.name(), Material.BOOK).title).getFirstStringParsed()));
-        menu.item(49, card(Material.ARROW, "&fНазад к списку", List.of()), p -> scan(p, row.entry != null, listPage));
+                p -> openWebsite(p, row.name(), row.presentation == null ? 0 : row.presentation.productId,
+                        title));
+        menu.item(49, card(Material.ARROW, "&fНазад к списку", List.of()), p -> scan(p, view, listPage));
         if (row.entry != null) {
             String blocker = blocker(row, installed);
             menu.item(51, card(blocker.isEmpty() ? Material.LIME_DYE : Material.BARRIER,
@@ -794,6 +830,7 @@ public final class PluginInstaller implements Listener, AutoCloseable {
     private static final class Row {
         final InstallerCatalog.Entry entry;
         final PluginDescriptionFile info;
+        final InstallerCatalog.Entry presentation;
         final String issue;
         final String signingKey;
         final long expires;
@@ -802,9 +839,19 @@ public final class PluginInstaller implements Listener, AutoCloseable {
             this(entry, info, issue, null, 0);
         }
 
+        Row(PluginDescriptionFile info, InstallerCatalog.Entry presentation) {
+            this(null, info, "", null, 0, presentation);
+        }
+
         Row(InstallerCatalog.Entry entry, PluginDescriptionFile info, String issue, String signingKey, long expires) {
+            this(entry, info, issue, signingKey, expires, entry);
+        }
+
+        private Row(InstallerCatalog.Entry entry, PluginDescriptionFile info, String issue, String signingKey,
+                    long expires, InstallerCatalog.Entry presentation) {
             this.entry = entry;
             this.info = info;
+            this.presentation = presentation;
             this.issue = issue;
             this.signingKey = signingKey;
             this.expires = expires;
@@ -824,6 +871,21 @@ public final class PluginInstaller implements Listener, AutoCloseable {
 
         String version() {
             return entry == null ? info.getVersion() : entry.version;
+        }
+
+        String title(String status) {
+            if (presentation == null) {
+                return InstallerCardText.TITLE + name();
+            }
+
+            String fallback = InstallerCardText.style(name(), Material.BOOK).title;
+            String template = presentation.displayName;
+            if (template.isBlank() || template.equals("&a<plugin_name>") || template.equals("<plugin_name>")) {
+                return fallback;
+            }
+
+            return Placeholders.of("plugin_name", name()).add("version", version()).add("status", status)
+                    .apply(template).stream().findFirst().filter(line -> !line.isBlank()).orElse(fallback);
         }
     }
 }

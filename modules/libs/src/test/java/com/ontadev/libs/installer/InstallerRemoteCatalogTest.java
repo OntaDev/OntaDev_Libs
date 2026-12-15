@@ -12,7 +12,7 @@ class InstallerRemoteCatalogTest {
     private static final String SHA = "b".repeat(64);
 
     @Test
-    void displaysOnlyAnExplicitlyApprovedAndPublishedDigest() throws Exception {
+    void approvesOnlyAnExplicitlyPinnedAndPublishedDigest() throws Exception {
         assertTrue(InstallerRemoteCatalog.parse(payload(true), Set.of("a".repeat(64))).isEmpty());
         assertTrue(InstallerRemoteCatalog.parse(payload(false), Set.of(SHA)).isEmpty());
 
@@ -30,6 +30,15 @@ class InstallerRemoteCatalogTest {
     void rejectsPathTraversalEvenForAnApprovedDigest() {
         assertThrows(IOException.class, () -> InstallerRemoteCatalog.parse(
                 payload(true).replace("Fixture.jar", "../Fixture.jar"), Set.of(SHA)));
+    }
+
+    @Test
+    void presentationCanUpdateWithoutApprovingNewBytesForInstallation() throws Exception {
+        String catalog = payload(true).replace("<plugin_name>", "Новое название");
+
+        assertEquals("Новое название", InstallerRemoteCatalog.parsePresentation(catalog).get(0).displayName);
+        assertTrue(InstallerRemoteCatalog.parse(catalog, Set.of("a".repeat(64))).isEmpty());
+        assertTrue(InstallerRemoteCatalog.parsePresentation(payload(false)).isEmpty());
     }
 
     private String payload(boolean enabled) {

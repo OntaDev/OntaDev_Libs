@@ -28,7 +28,7 @@ final class InstallerRemoteCatalog {
     static Catalog fetch(Set<String> trusted, String publicKey) throws IOException {
         boolean signedMode = !publicKey.isBlank();
         if (!signedMode && trusted.isEmpty()) {
-            return new Catalog(List.of(), 0);
+            return new Catalog(List.of(), List.of(), 0);
         }
 
         HttpsURLConnection connection = (HttpsURLConnection) CATALOG.toURL().openConnection(Proxy.NO_PROXY);
@@ -57,7 +57,15 @@ final class InstallerRemoteCatalog {
                 long expires = signedMode ? InstallerCatalogSignature.verify(raw, publicKey,
                         connection.getHeaderField(InstallerCatalogSignature.EXPIRY_HEADER),
                         connection.getHeaderField(InstallerCatalogSignature.SIGNATURE_HEADER)) : 0;
-                return new Catalog(parse(new String(raw, StandardCharsets.UTF_8), trusted, signedMode), expires);
+                String json = new String(raw, StandardCharsets.UTF_8);
+                List<InstallerCatalog.Entry> approved = parse(json, trusted, signedMode);
+                List<InstallerCatalog.Entry> presentation;
+                try {
+                    presentation = signedMode ? approved : parsePresentation(json);
+                } catch (IOException ignored) {
+                    presentation = approved;
+                }
+                return new Catalog(approved, presentation, expires);
             }
         } finally {
             connection.disconnect();
@@ -68,7 +76,11 @@ final class InstallerRemoteCatalog {
         return parse(json, trusted, false);
     }
 
-    private static List<InstallerCatalog.Entry> parse(String json, Set<String> trusted, boolean verified) throws IOException {
+    static List<InstallerCatalog.Entry> parsePresentation(String json) throws IOException {
+        return parse(json, Set.of(), true);
+    }
+
+    private static List<InstallerCatalog.Entry> parse(String json, Set<String> trusted, boolean includeUnpinned) throws IOException {
         RemoteEntry[] records;
         try {
             records = new Gson().fromJson(json, RemoteEntry[].class);
@@ -82,7 +94,7 @@ final class InstallerRemoteCatalog {
         List<InstallerCatalog.Entry> entries = new ArrayList<>();
         Set<String> names = new HashSet<>();
         for (RemoteEntry row : records) {
-            if (row == null || !row.enabled || row.sha256 == null || (!verified && !trusted.contains(row.sha256))) {
+            if (row == null || !row.enabled || row.sha256 == null || (!includeUnpinned && !trusted.contains(row.sha256))) {
                 continue;
             }
 
@@ -121,10 +133,12 @@ final class InstallerRemoteCatalog {
 
     static final class Catalog {
         final List<InstallerCatalog.Entry> entries;
+        final List<InstallerCatalog.Entry> presentation;
         final long expires;
 
-        Catalog(List<InstallerCatalog.Entry> entries, long expires) {
+        Catalog(List<InstallerCatalog.Entry> entries, List<InstallerCatalog.Entry> presentation, long expires) {
             this.entries = entries;
+            this.presentation = presentation;
             this.expires = expires;
         }
     }
