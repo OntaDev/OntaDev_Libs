@@ -24,3 +24,5 @@ commands:
 permissions:
   ontadev.libs.installer:
     default: op
+  ontadev.libs.installer.updates:
+    default: op

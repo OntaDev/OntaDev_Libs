@@ -12,6 +12,7 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
+import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.ItemStack;
@@ -20,6 +21,7 @@ import org.bukkit.inventory.meta.BookMeta;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.PluginDescriptionFile;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.scheduler.BukkitTask;
 import com.ontadev.libs.item.PlayerHeadModel;
 import com.ontadev.libs.message.Message;
 import com.ontadev.libs.message.Placeholders;
@@ -38,6 +40,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.logging.Level;
@@ -45,6 +48,8 @@ import java.util.stream.Collectors;
 
 public final class PluginInstaller implements Listener, AutoCloseable {
     private static final String PERMISSION = "ontadev.libs.installer";
+    private static final String UPDATE_PERMISSION = "ontadev.libs.installer.updates";
+    private static final int REFRESH_SLOT = 50;
     private static final int PAGE_SIZE = 28;
     private static final String TITLE = "Плагины OntaDev";
     private static final String MARKET = "Каталог плагинов";
@@ -59,6 +64,11 @@ public final class PluginInstaller implements Listener, AutoCloseable {
     private final Path data;
     private final Path artifacts;
     private final Map<String, PluginDescriptionFile> failures = new HashMap<>();
+    private final ExecutorService catalogWorker = Executors.newSingleThreadExecutor(task -> {
+        Thread thread = new Thread(task, "OntaDev-Libs-Catalog");
+        thread.setDaemon(true);
+        return thread;
+    });
     private final ExecutorService worker = Executors.newSingleThreadExecutor(task -> {
         Thread thread = new Thread(task, "OntaDev-Libs-Installer");
         thread.setDaemon(true);
@@ -68,6 +78,12 @@ public final class PluginInstaller implements Listener, AutoCloseable {
     private final AtomicReference<Path> pending = new AtomicReference<>();
     private volatile boolean closed;
     private boolean busy;
+    private boolean refreshing;
+    private boolean menuEnabled;
+    private long nextRefresh = System.nanoTime();
+    private BukkitTask refreshTimer;
+    private Snapshot snapshot = new Snapshot(Map.of(), List.of(), null, false, false);
+    private Map<String, String> notices;
 
     private PluginInstaller(JavaPlugin owner) {
         this.owner = owner;
@@ -92,7 +108,13 @@ public final class PluginInstaller implements Listener, AutoCloseable {
                     .filter(name -> name.startsWith(args[0].toLowerCase(Locale.ROOT)))
                     .collect(Collectors.toList());
         });
+        installer.menuEnabled = installer.setting("enabled");
         owner.getServer().getPluginManager().registerEvents(installer, owner);
+        installer.refreshTimer = owner.getServer().getScheduler().runTaskTimer(owner, () -> {
+            if (System.nanoTime() - installer.nextRefresh >= 0) {
+                installer.refresh();
+            }
+        }, 1, 20);
         return installer;
     }
 
@@ -111,7 +133,7 @@ public final class PluginInstaller implements Listener, AutoCloseable {
         }
         Player player = (Player) sender;
 
-        if (!setting("enabled")) {
+        if (!menuEnabled) {
             player.sendMessage("Установщик выключен в installer.yml.");
             return true;
         }
@@ -120,11 +142,11 @@ public final class PluginInstaller implements Listener, AutoCloseable {
             switch (args[0].toLowerCase(Locale.ROOT)) {
                 case "market":
                 case "shop":
-                    scan(player, View.MARKET, 0);
+                    showList(player, View.MARKET, 0);
                     return true;
                 case "installed":
                 case "my":
-                    scan(player, View.INSTALLED, 0);
+                    showList(player, View.INSTALLED, 0);
                     return true;
                 default:
                     break;
@@ -139,9 +161,9 @@ public final class PluginInstaller implements Listener, AutoCloseable {
         menu.frame();
         menu.item(4, card(Material.NETHER_STAR, "&aПлагины OntaDev", List.of()), null);
         menu.item(21, card(Material.CHEST, "&a" + MARKET,
-                List.of("&7Бесплатные плагины для этого сервера", "", "&aОткрыть →")), p -> scan(p, View.MARKET, 0));
+                List.of("&7Бесплатные плагины для этого сервера", "", "&aОткрыть →")), p -> showList(p, View.MARKET, 0));
         menu.item(23, card(Material.BOOK, "&fМои плагины",
-                List.of("&7Состояние, зависимости и команды", "", "&aОткрыть →")), p -> scan(p, View.INSTALLED, 0));
+                List.of("&7Состояние, зависимости и команды", "", "&aОткрыть →")), p -> showList(p, View.INSTALLED, 0));
         menu.item(47, card(Material.MAP, "&fСайт OntaDev", List.of("&7Открыть ссылку")),
                 p -> openWebsite(p, "", 0, "Каталог плагинов"));
         menu.item(49, card(Material.BARRIER, "&7Закрыть", List.of()), Player::closeInventory);
@@ -149,47 +171,152 @@ public final class PluginInstaller implements Listener, AutoCloseable {
         return true;
     }
 
-    private void scan(Player player, View view, int page) {
-        Inventory original = player.getOpenInventory().getTopInventory();
-        if (busy) {
-            player.sendMessage("Идёт проверка. Попробуй через пару секунд.");
+    private void refresh() {
+        if (closed || refreshing) {
             return;
         }
-        busy = true;
-        boolean allowNetwork = setting("allow-network");
-        Set<String> trusted = trustedHashes();
-        String publicKey = catalogPublicKey();
+        refreshing = true;
+        Snapshot previous = snapshot;
+        boolean readNotices = notices == null;
         String minecraft = Bukkit.getBukkitVersion().split("-", 2)[0];
-        player.sendMessage("Проверяю плагины…");
-        worker.execute(() -> {
+
+        catalogWorker.execute(() -> {
             try {
-                Map<String, PluginDescriptionFile> disk = scanDisk();
-                List<Row> candidates = List.of();
-                try {
-                    candidates = readCandidates(allowNetwork, trusted, publicKey, minecraft);
-                } catch (Exception e) {
-                    if (view != View.INSTALLED) {
-                        throw e;
-                    }
-                    owner.getLogger().log(Level.WARNING, "Названия из каталога недоступны", e);
-                }
-                List<Row> catalog = candidates;
+                var settings = YamlConfiguration.loadConfiguration(data.resolve("installer.yml").toFile());
+                int interval = Math.max(30, Math.min(3600, settings.getInt("catalog-refresh-seconds", 120)));
+                boolean active = settings.getBoolean("enabled");
+                Snapshot fresh = active ? refreshSnapshot(previous, settings, minecraft)
+                        : new Snapshot(Map.of(), List.of(), null, false, false);
+                Map<String, String> savedNotices = readNotices ? InstallerUpdateNotices.read(data) : null;
+
                 reply(() -> {
-                    busy = false;
-                    if (viewing(player, original)) {
-                        showList(player, view, page, disk, catalog);
+                    menuEnabled = active;
+                    snapshot = fresh;
+                    if (savedNotices != null) {
+                        notices = savedNotices;
+                    }
+                    finishRefresh(interval);
+                    if (active) {
+                        for (Player player : owner.getServer().getOnlinePlayers()) {
+                            notifyUpdates(player);
+                        }
                     }
                 });
-            } catch (Exception e) {
+            } catch (RuntimeException e) {
+                owner.getLogger().log(Level.WARNING, "Не удалось обновить каталог", e);
                 reply(() -> {
-                    busy = false;
-                    owner.getLogger().log(Level.WARNING, "Не удалось прочитать каталог или список JAR", e);
-                    if (authorized(player)) {
-                        player.sendMessage("Не удалось прочитать каталог или список JAR. Подробности в консоли.");
-                    }
+                    snapshot = new Snapshot(previous.disk, previous.rows.stream()
+                            .map(Row::unavailable).collect(Collectors.toList()), previous.online, true, false);
+                    finishRefresh(120);
                 });
             }
         });
+    }
+
+    private Snapshot refreshSnapshot(Snapshot previous, YamlConfiguration settings, String minecraft) {
+        Map<String, PluginDescriptionFile> disk;
+        try {
+            disk = scanDisk();
+        } catch (IOException e) {
+            disk = previous.disk;
+            owner.getLogger().log(Level.WARNING, "Не удалось прочитать список JAR", e);
+        }
+
+        boolean allowNetwork = settings.getBoolean("allow-network");
+        String publicKey = settings.getString("catalog-public-key", "").strip();
+        Set<String> trusted = settings.getStringList("trusted-sha256").stream().filter(InstallerCatalog::validHash)
+                .collect(Collectors.toUnmodifiableSet());
+        Map<String, Row> rows = new LinkedHashMap<>();
+        boolean localFailed = false;
+        try {
+            rows.putAll(readLocalCandidates(allowNetwork, trusted));
+        } catch (IOException | org.bukkit.configuration.InvalidConfigurationException e) {
+            localFailed = true;
+            owner.getLogger().log(Level.WARNING, "Не удалось прочитать локальный каталог", e);
+        }
+
+        InstallerRemoteCatalog.Catalog online = null;
+        boolean networkFailed = false;
+        if (allowNetwork && (!trusted.isEmpty() || !publicKey.isBlank())) {
+            try {
+                online = InstallerRemoteCatalog.fetch(trusted, publicKey);
+            } catch (IOException e) {
+                networkFailed = true;
+                online = previous.online;
+                if (!previous.stale) {
+                    owner.getLogger().log(Level.WARNING, "Сетевой каталог недоступен. Сохранены последние карточки.", e);
+                }
+            }
+        }
+        if (online != null) {
+            mergeOnline(rows, online, publicKey, minecraft, networkFailed);
+        }
+        boolean stale = localFailed || networkFailed;
+        return new Snapshot(disk, List.copyOf(rows.values()), online, stale, settings.getBoolean("notify-updates", true));
+    }
+
+    private void finishRefresh(int interval) {
+        refreshing = false;
+        nextRefresh = System.nanoTime() + TimeUnit.SECONDS.toNanos(interval);
+        for (Player player : owner.getServer().getOnlinePlayers()) {
+            if (authorized(player) && player.getOpenInventory().getTopInventory().getHolder() instanceof Menu) {
+                Menu menu = (Menu) player.getOpenInventory().getTopInventory().getHolder();
+                if (menu.view != null) {
+                    if (menuEnabled) {
+                        showList(player, menu.view, menu.page, menu);
+                    } else {
+                        player.closeInventory();
+                    }
+                }
+            }
+        }
+    }
+
+    @EventHandler
+    public void onJoin(PlayerJoinEvent event) {
+        notifyUpdates(event.getPlayer());
+    }
+
+    private void notifyUpdates(Player player) {
+        if (notices == null || snapshot.stale || !snapshot.notifyUpdates || !authorized(player)
+                || !player.hasPermission(UPDATE_PERMISSION)) {
+            return;
+        }
+
+        List<String> updates = new ArrayList<>();
+        for (Row candidate : snapshot.rows) {
+            Plugin installed = owner.getServer().getPluginManager().getPlugin(candidate.name());
+            if (installed == null || !installed.getName().equalsIgnoreCase(candidate.name())) {
+                continue;
+            }
+
+            PluginDescriptionFile info = installed.getDescription();
+            Row row = new Row(info, candidate.presentation);
+            if (!owned(info) || !row.hasUpdate()) {
+                continue;
+            }
+
+            String noticeKey = player.getUniqueId() + "." + key(row.name());
+            String offered = row.presentation.version;
+            String notified = notices.get(noticeKey);
+            if (notified != null && !InstallerReleaseVersion.isNewer(notified, offered)) {
+                continue;
+            }
+            notices.put(noticeKey, offered);
+            updates.add(row.name() + " " + row.version() + " → " + offered);
+        }
+
+        if (!updates.isEmpty()) {
+            player.sendMessage("Обновления OntaDev: " + String.join(", ", updates) + ". Подробнее: /libs installed");
+            Map<String, String> toSave = Map.copyOf(notices);
+            catalogWorker.execute(() -> {
+                try {
+                    InstallerUpdateNotices.write(data, toSave);
+                } catch (IOException e) {
+                    owner.getLogger().log(Level.WARNING, "Не удалось сохранить уведомления об обновлениях", e);
+                }
+            });
+        }
     }
 
     private Map<String, PluginDescriptionFile> scanDisk() throws IOException {
@@ -210,7 +337,8 @@ public final class PluginInstaller implements Listener, AutoCloseable {
         return result;
     }
 
-    private List<Row> readCandidates(boolean allowNetwork, Set<String> trusted, String publicKey, String minecraft) throws Exception {
+    private Map<String, Row> readLocalCandidates(boolean allowNetwork, Set<String> trusted)
+            throws IOException, org.bukkit.configuration.InvalidConfigurationException {
         Map<String, Row> result = new LinkedHashMap<>();
         for (InstallerCatalog.Entry entry : InstallerCatalog.read(data.resolve("installer-catalog.yml"))) {
             if (entry.remote) {
@@ -228,31 +356,35 @@ public final class PluginInstaller implements Listener, AutoCloseable {
                 owner.getLogger().log(Level.WARNING, "Отклонён артефакт " + entry.name, e);
             }
         }
-        if (allowNetwork && (!trusted.isEmpty() || !publicKey.isBlank())) {
-            try {
-                var catalog = InstallerRemoteCatalog.fetch(trusted, publicKey);
-                Set<String> approved = catalog.entries.stream().map(entry -> key(entry.name)).collect(Collectors.toSet());
-                for (InstallerCatalog.Entry entry : catalog.presentation) {
-                    if (entry.minecraft.contains(minecraft) && entry.java <= Runtime.version().feature()) {
-                        result.compute(key(entry.name), (name, local) -> {
-                            if (local != null) {
-                                return new Row(local.entry, local.info, local.issue, local.signingKey, local.expires, entry);
-                            }
-                            String denied = approved.contains(name) ? "" : "SHA-256 не разрешён владельцем сервера";
-                            return new Row(entry, null, denied, publicKey, catalog.expires);
-                        });
-                    }
-                }
-            } catch (IOException e) {
-                owner.getLogger().log(Level.WARNING, "Не удалось получить сетевой каталог. Доступны локальные записи.", e);
-            }
-        }
-        return List.copyOf(result.values());
+        return result;
     }
 
-    private void showList(Player player, View view, int page, Map<String, PluginDescriptionFile> disk, List<Row> candidates) {
+    private void mergeOnline(Map<String, Row> rows, InstallerRemoteCatalog.Catalog online,
+                             String publicKey, String minecraft, boolean stale) {
+        Set<String> approved = online.entries.stream().map(entry -> key(entry.name)).collect(Collectors.toSet());
+        for (InstallerCatalog.Entry entry : online.presentation) {
+            if (!entry.minecraft.contains(minecraft) || entry.java > Runtime.version().feature()) {
+                continue;
+            }
+            rows.compute(key(entry.name), (name, local) -> {
+                if (local != null) {
+                    return new Row(local.entry, local.info, local.issue, local.signingKey, local.expires, entry);
+                }
+                String denied = stale ? "Каталог недоступен. Повтори обновление."
+                        : approved.contains(name) ? "" : "SHA-256 не разрешён владельцем сервера";
+                return new Row(entry, null, denied, publicKey, online.expires);
+            });
+        }
+    }
+
+    private void showList(Player player, View view, int page) {
+        showList(player, view, page, null);
+    }
+
+    private void showList(Player player, View view, int page, Menu existing) {
         boolean market = view != View.INSTALLED;
-        Map<String, PluginDescriptionFile> installed = new LinkedHashMap<>(disk);
+        List<Row> candidates = snapshot.rows;
+        Map<String, PluginDescriptionFile> installed = new LinkedHashMap<>(snapshot.disk);
         for (Plugin plugin : owner.getServer().getPluginManager().getPlugins()) {
             installed.put(key(plugin.getName()), plugin.getDescription());
             for (String alias : plugin.getDescription().getProvides()) {
@@ -279,10 +411,14 @@ public final class PluginInstaller implements Listener, AutoCloseable {
                     : enabled(row.name()) ? 2 : 1).thenComparing(Row::name));
         }
 
-        Menu menu = new Menu(market ? MARKET : INSTALLED);
+        Menu menu = existing == null ? new Menu(market ? MARKET : INSTALLED) : existing;
+        menu.inventory.clear();
+        menu.actions.clear();
+        menu.view = view;
         menu.frame();
         int lastPage = Math.max(0, (rows.size() - 1) / PAGE_SIZE);
         int selected = Math.min(page, lastPage);
+        menu.page = selected;
         int offset = selected * PAGE_SIZE;
         menu.item(4, card(market ? Material.CHEST : Material.BOOK,
                 market ? "&a" + MARKET : "&f" + INSTALLED,
@@ -292,35 +428,45 @@ public final class PluginInstaller implements Listener, AutoCloseable {
             menu.item(contentSlot(i - offset), icon(row, installed, view, true), p -> showDetails(p, row, installed, view, selected, 0));
         }
         if (rows.isEmpty()) {
-            menu.item(22, card(Material.PAPER, "&7Список пока пуст",
+            menu.item(22, card(Material.PAPER, refreshing && market ? "&7Каталог загружается…" : "&7Список пока пуст",
                     List.of(view == View.MARKET ? "&7Нет доступных плагинов для установки."
-                            : view == View.ALL ? "&7Каталог пуст." : "&7Не найдено установленных плагинов.")), null);
+                            : view == View.ALL ? "&7Нет карточек для показа." : "&7Не найдено установленных плагинов.")), null);
         }
-        menu.item(46, tab(Material.CHEST, MARKET, market), market ? null : p -> scan(p, View.MARKET, 0));
+        menu.item(46, tab(Material.CHEST, MARKET, market), market ? null : p -> showList(p, View.MARKET, 0));
         if (market) {
             boolean all = view == View.ALL;
             menu.item(48, card(Material.HOPPER, all ? "&aПоказаны все" : "&aТолько неустановленные",
                     List.of(all ? "&7ЛКМ: скрыть установленные" : "&7ЛКМ: показать все плагины каталога")),
-                    p -> showList(p, all ? View.MARKET : View.ALL, 0, disk, candidates));
+                    p -> showList(p, all ? View.MARKET : View.ALL, 0, menu));
         }
         menu.item(49, card(Material.COMPASS, "&fГлавное меню", List.of()), this::open);
-        menu.item(52, tab(Material.BOOK, "Мои плагины", !market), market ? p -> scan(p, View.INSTALLED, 0) : null);
+        menu.item(REFRESH_SLOT, card(Material.CLOCK, refreshing ? "&eОбновляем каталог…" : "&fОбновить каталог",
+                List.of(snapshot.stale ? "&7Последние доступные данные" : "&7ЛКМ: проверить каталог сейчас")),
+                p -> {
+                    refresh();
+                    showList(p, view, selected, menu);
+                });
+        menu.item(52, tab(Material.BOOK, "Мои плагины", !market), market ? p -> showList(p, View.INSTALLED, 0) : null);
         if (selected > 0) {
-            menu.item(45, card(Material.ARROW, "&eПредыдущая страница", List.of()), p -> showList(p, view, selected - 1, disk, candidates));
+            menu.item(45, card(Material.ARROW, "&eПредыдущая страница", List.of()), p -> showList(p, view, selected - 1, menu));
         }
         if (offset + PAGE_SIZE < rows.size()) {
-            menu.item(53, card(Material.ARROW, "&eСледующая страница", List.of()), p -> showList(p, view, selected + 1, disk, candidates));
+            menu.item(53, card(Material.ARROW, "&eСледующая страница", List.of()), p -> showList(p, view, selected + 1, menu));
         }
-        player.openInventory(menu.inventory);
+        if (existing == null) {
+            player.openInventory(menu.inventory);
+        }
     }
 
     static List<PluginDescriptionFile> installedCards(Map<String, PluginDescriptionFile> installed) {
-        return installed.values().stream().distinct().filter(info -> {
-            String name = key(info.getName());
-            String main = info.getMain();
-            return (name.startsWith("ontadev_") && main.startsWith("com.ontadev."))
-                    || (name.startsWith("ppfss_") && main.startsWith("com.ppfss."));
-        }).collect(Collectors.toList());
+        return installed.values().stream().distinct().filter(PluginInstaller::owned).collect(Collectors.toList());
+    }
+
+    private static boolean owned(PluginDescriptionFile info) {
+        String name = key(info.getName());
+        String main = info.getMain();
+        return (name.startsWith("ontadev_") && main.startsWith("com.ontadev."))
+                || (name.startsWith("ppfss_") && main.startsWith("com.ppfss."));
     }
 
     private ItemStack icon(Row row, Map<String, PluginDescriptionFile> installed, View view, boolean showAction) {
@@ -349,6 +495,10 @@ public final class PluginInstaller implements Listener, AutoCloseable {
             }
         }
 
+        if (lore.size() > 5) {
+            lore.subList(5, lore.size()).clear();
+            customStatus = lore.contains(state);
+        }
         if (lore.stream().noneMatch(line -> !line.isBlank() && !isVersionLine(line) && !line.equals(state))) {
             List<String> description = style.description;
             if (description.isEmpty() && row.info != null && row.info.getDescription() != null
@@ -366,6 +516,10 @@ public final class PluginInstaller implements Listener, AutoCloseable {
         }
         if (!customStatus) {
             lore.add(state);
+        }
+        if (row.hasUpdate()) {
+            lore.add(InstallerCardText.VALUE + (snapshot.stale ? "Последняя известная версия: " : "Доступно обновление: ")
+                    + row.version() + " → " + row.presentation.version);
         }
         if (view == View.ALL && row.entry == null) {
             lore.add(InstallerCardText.LABEL + "Уже установлен");
@@ -445,7 +599,7 @@ public final class PluginInstaller implements Listener, AutoCloseable {
         menu.item(47, card(Material.MAP, "&fОткрыть на сайте", List.of("&7Страница плагина или каталог OntaDev")),
                 p -> openWebsite(p, row.name(), row.presentation == null ? 0 : row.presentation.productId,
                         title));
-        menu.item(49, card(Material.ARROW, "&fНазад к списку", List.of()), p -> scan(p, view, listPage));
+        menu.item(49, card(Material.ARROW, "&fНазад к списку", List.of()), p -> showList(p, view, listPage));
         if (row.entry != null) {
             String blocker = blocker(row, installed);
             menu.item(51, card(blocker.isEmpty() ? Material.LIME_DYE : Material.BARRIER,
@@ -668,7 +822,11 @@ public final class PluginInstaller implements Listener, AutoCloseable {
     }
 
     private boolean installationAllowed(Row row) {
-        if (!setting("enabled")) return false;
+        if (!setting("enabled") || snapshot.rows.stream().noneMatch(current -> current.issue.isEmpty()
+                && current.name().equalsIgnoreCase(row.name()) && current.entry.remote == row.entry.remote
+                && current.entry.sha256.equals(row.entry.sha256) && current.entry.artifact.equals(row.entry.artifact))) {
+            return false;
+        }
         if (!row.entry.remote) return true;
         if (!setting("allow-network")) return false;
 
@@ -766,7 +924,7 @@ public final class PluginInstaller implements Listener, AutoCloseable {
         Consumer<Player> action = ((Menu) original.getHolder()).actions.get(event.getRawSlot());
         if (action != null) {
             reply(() -> {
-                if (viewing(player, original)) {
+                if (viewing(player, original) && ((Menu) original.getHolder()).actions.get(event.getRawSlot()) == action) {
                     action.accept(player);
                 }
             });
@@ -783,6 +941,10 @@ public final class PluginInstaller implements Listener, AutoCloseable {
     @Override
     public void close() {
         closed = true;
+        if (refreshTimer != null) {
+            refreshTimer.cancel();
+        }
+        catalogWorker.shutdown();
         worker.shutdownNow();
         Path staged = pending.getAndSet(null);
         if (staged != null) {
@@ -799,6 +961,8 @@ public final class PluginInstaller implements Listener, AutoCloseable {
     private static final class Menu implements InventoryHolder {
         final Inventory inventory;
         final Map<Integer, Consumer<Player>> actions = new HashMap<>();
+        View view;
+        int page;
 
         private Menu(String title) {
             inventory = Bukkit.createInventory(this, 54, title);
@@ -824,6 +988,23 @@ public final class PluginInstaller implements Listener, AutoCloseable {
         @Override
         public Inventory getInventory() {
             return inventory;
+        }
+    }
+
+    private static final class Snapshot {
+        final Map<String, PluginDescriptionFile> disk;
+        final List<Row> rows;
+        final InstallerRemoteCatalog.Catalog online;
+        final boolean stale;
+        final boolean notifyUpdates;
+
+        Snapshot(Map<String, PluginDescriptionFile> disk, List<Row> rows, InstallerRemoteCatalog.Catalog online,
+                 boolean stale, boolean notifyUpdates) {
+            this.disk = Map.copyOf(disk);
+            this.rows = List.copyOf(rows);
+            this.online = online;
+            this.stale = stale;
+            this.notifyUpdates = notifyUpdates;
         }
     }
 
@@ -855,6 +1036,15 @@ public final class PluginInstaller implements Listener, AutoCloseable {
             this.issue = issue;
             this.signingKey = signingKey;
             this.expires = expires;
+        }
+
+        Row unavailable() {
+            return new Row(entry, info, "Каталог недоступен. Повтори обновление.", signingKey, expires, presentation);
+        }
+
+        boolean hasUpdate() {
+            return entry == null && presentation != null && name().equalsIgnoreCase(presentation.name)
+                    && InstallerReleaseVersion.isNewer(version(), presentation.version);
         }
 
         List<String> required() {

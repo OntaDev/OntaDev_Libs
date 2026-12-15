@@ -5,3 +5,8 @@ trusted-sha256: []
 # Base64 DER X.509 RSA public key, provisioned out of band by the server owner.
 # If set, signatures are required for online catalog rows.
 catalog-public-key: ''
+
+# Refreshes the shared catalog off the server thread. Range: 30–3600 seconds.
+catalog-refresh-seconds: 120
+# Players also need ontadev.libs.installer.updates (operators by default).
+notify-updates: true
