@@ -778,7 +778,11 @@ public final class PluginInstaller implements Listener, AutoCloseable {
                 throw new IllegalStateException("Плагин не включился");
             }
             active = true;
+            boolean commandsSynced = syncLegacyCommands();
             player.sendMessage("Плагин " + row.name() + " включён без перезапуска.");
+            if (!commandsSynced) {
+                player.sendMessage("Не удалось обновить список команд. Они появятся после перезапуска сервера.");
+            }
             open(player);
         } catch (Exception | LinkageError e) {
             if (published) {
@@ -795,6 +799,22 @@ public final class PluginInstaller implements Listener, AutoCloseable {
             pending.compareAndSet(staged, null);
             remove(staged);
             busy = false;
+        }
+    }
+
+    private boolean syncLegacyCommands() {
+        var server = owner.getServer();
+        if (!server.getBukkitVersion().startsWith("1.16.")) {
+            return true;
+        }
+
+        // Paper 1.16 only rebuilds the command dispatcher during the usual startup.
+        try {
+            server.getClass().getMethod("syncCommands").invoke(server);
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            owner.getLogger().log(Level.WARNING, "Не удалось обновить дерево команд Paper 1.16", e);
+            return false;
         }
     }
 
