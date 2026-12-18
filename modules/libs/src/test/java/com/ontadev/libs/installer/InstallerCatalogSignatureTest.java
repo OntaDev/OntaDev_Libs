@@ -4,14 +4,27 @@ import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyFactory;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.Signature;
+import java.security.interfaces.RSAPublicKey;
+import java.security.spec.X509EncodedKeySpec;
 import java.util.Base64;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class InstallerCatalogSignatureTest {
+    @Test
+    void defaultsToBundledRsaKeyOnlyWithoutManualPins() throws Exception {
+        String bundled = InstallerCatalogSignature.effectiveKey("", false);
+        var key = KeyFactory.getInstance("RSA").generatePublic(new X509EncodedKeySpec(Base64.getDecoder().decode(bundled)));
+        assertEquals(3072, ((RSAPublicKey) key).getModulus().bitLength());
+        assertEquals("", InstallerCatalogSignature.effectiveKey(" ", true));
+        assertEquals("custom", InstallerCatalogSignature.effectiveKey(" custom ", false));
+        assertEquals("custom", InstallerCatalogSignature.effectiveKey(" custom ", true));
+    }
+
     @Test
     void checksRawBodyKeyAndExpiryWithoutFallingBackToUnsignedContent() throws Exception {
         KeyPairGenerator keys = KeyPairGenerator.getInstance("RSA");

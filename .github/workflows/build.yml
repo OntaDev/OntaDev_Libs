@@ -13,11 +13,15 @@ on:
 
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: self-hosted
+    outputs:
+      version: ${{ steps.maven-metadata.outputs.version }}
+      name: ${{ steps.maven-metadata.outputs.name }}
 
     steps:
       - name: Checkout Repository
@@ -37,7 +41,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ONTADEV_Libs.jar
-          path: target/OntaDev_Libs.jar
+          path: modules/libs/target/OntaDev_Libs.jar
           if-no-files-found: error
 
       - name: Extract Maven metadata
@@ -48,12 +52,25 @@ jobs:
           echo "version=${version}" >> $GITHUB_OUTPUT
           echo "name=${project_name}" >> $GITHUB_OUTPUT
 
+  release:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master' && !contains(needs.build.outputs.version, '-')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download JAR
+        uses: actions/download-artifact@v4
+        with:
+          name: ONTADEV_Libs.jar
 
       - name: Create or Update Release
         uses: ncipollo/release-action@v1
         with:
-          tag: ${{ steps.maven-metadata.outputs.version }}
-          name: ${{ steps.maven-metadata.outputs.name }} ${{ steps.maven-metadata.outputs.version }}
-          artifacts: target/OntaDev_Libs.jar
+          tag: ${{ needs.build.outputs.version }}
+          name: ${{ needs.build.outputs.name }} ${{ needs.build.outputs.version }}
+          commit: ${{ github.sha }}
+          artifacts: OntaDev_Libs.jar
           allowUpdates: true
           token: ${{ secrets.GITHUB_TOKEN }}

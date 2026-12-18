@@ -223,9 +223,8 @@ public final class PluginInstaller implements Listener, AutoCloseable {
         }
 
         boolean allowNetwork = settings.getBoolean("allow-network");
-        String publicKey = settings.getString("catalog-public-key", "").strip();
-        Set<String> trusted = settings.getStringList("trusted-sha256").stream().filter(InstallerCatalog::validHash)
-                .collect(Collectors.toUnmodifiableSet());
+        Set<String> trusted = trustedHashes(settings);
+        String publicKey = catalogPublicKey(settings, trusted);
         Map<String, Row> rows = new LinkedHashMap<>();
         boolean localFailed = false;
         try {
@@ -830,32 +829,33 @@ public final class PluginInstaller implements Listener, AutoCloseable {
         return YamlConfiguration.loadConfiguration(data.resolve("installer.yml").toFile()).getBoolean(name);
     }
 
-    private Set<String> trustedHashes() {
-        return YamlConfiguration.loadConfiguration(data.resolve("installer.yml").toFile())
-                .getStringList("trusted-sha256").stream().filter(InstallerCatalog::validHash)
+    private static Set<String> trustedHashes(YamlConfiguration settings) {
+        return settings.getStringList("trusted-sha256").stream().filter(InstallerCatalog::validHash)
                 .collect(Collectors.toUnmodifiableSet());
     }
 
-    private String catalogPublicKey() {
-        return YamlConfiguration.loadConfiguration(data.resolve("installer.yml").toFile())
-                .getString("catalog-public-key", "").strip();
+    private static String catalogPublicKey(YamlConfiguration settings, Set<String> trusted) {
+        return InstallerCatalogSignature.effectiveKey(settings.getString("catalog-public-key", ""), !trusted.isEmpty());
     }
 
     private boolean installationAllowed(Row row) {
-        if (!setting("enabled") || snapshot.rows.stream().noneMatch(current -> current.issue.isEmpty()
+        YamlConfiguration settings = YamlConfiguration.loadConfiguration(data.resolve("installer.yml").toFile());
+        if (!settings.getBoolean("enabled") || snapshot.rows.stream().noneMatch(current -> current.issue.isEmpty()
                 && current.name().equalsIgnoreCase(row.name()) && current.entry.remote == row.entry.remote
                 && current.entry.sha256.equals(row.entry.sha256) && current.entry.artifact.equals(row.entry.artifact))) {
             return false;
         }
         if (!row.entry.remote) return true;
-        if (!setting("allow-network")) return false;
+        if (!settings.getBoolean("allow-network")) return false;
 
+        Set<String> trusted = trustedHashes(settings);
+        String publicKey = catalogPublicKey(settings, trusted);
         if (row.expires > 0) {
-            return row.expires > java.time.Instant.now().getEpochSecond() && row.signingKey.equals(catalogPublicKey());
+            return row.expires > java.time.Instant.now().getEpochSecond() && row.signingKey.equals(publicKey);
         }
         // Manual local remote rows can still explicitly pin a digest. A bare response
         // obtained before enabling key mode must not retain permission to install.
-        return (row.signingKey == null || catalogPublicKey().isBlank()) && trustedHashes().contains(row.entry.sha256);
+        return (row.signingKey == null || publicKey.isBlank()) && trusted.contains(row.entry.sha256);
     }
 
     private boolean enabled(String name) {
