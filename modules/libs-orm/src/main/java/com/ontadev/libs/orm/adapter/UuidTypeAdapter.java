@@ -13,9 +13,8 @@ import java.util.Optional;
 import java.util.UUID;
 
 /**
- * Схема всегда хранит UUID как VARCHAR(36) ({@link com.ontadev.libs.orm.mapper.EntityMapper#getSqlType}),
- * а не нативный uuid-тип — поэтому биндим/читаем его как строку одинаково на всех диалектах,
- * не полагаясь на разное поведение JDBC-драйверов для setObject(UUID).
+ * Читает и записывает UUID как строку. Генератор схемы использует {@code VARCHAR(36)}
+ * для всех поддерживаемых диалектов.
  */
 public final class UuidTypeAdapter implements TypeAdapter {
 

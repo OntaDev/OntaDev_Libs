@@ -6,7 +6,7 @@
 
     <groupId>com.ontadev</groupId>
     <artifactId>libs-parent</artifactId>
-    <version>0.2.15</version>
+    <version>0.2.16-rc.2</version>
     <packaging>pom</packaging>
     <name>OntaDev_Libs</name>
 

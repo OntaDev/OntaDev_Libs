@@ -15,11 +15,8 @@ import java.util.Optional;
 import java.util.UUID;
 
 /**
- * Резервный обработчик для полей, тип которых не покрыт ни jdbi3-core "из коробки"
- * (примитивы/wrapper-ы, String, BigDecimal, enum), ни {@link UuidTypeAdapter} —
- * такие поля (списки, map-ы, вложенные DTO) сериализуются в TEXT-колонку через Gson.
- * Для них обязателен явный {@code @Column(type = "TEXT")} — EntityMapper.getSqlType
- * не умеет угадывать SQL-тип для произвольных Java-типов.
+ * Хранит значения пользовательских типов в JSON через Gson.
+ * Для таких полей укажите SQL-тип явно, например {@code @Column(type = "TEXT")}.
  */
 public final class JsonTypeAdapter implements TypeAdapter {
     private static final Gson GSON = new Gson();

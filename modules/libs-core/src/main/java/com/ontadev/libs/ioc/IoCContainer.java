@@ -28,6 +28,7 @@ import java.lang.reflect.Modifier;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
 import java.util.*;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -53,25 +54,25 @@ public class IoCContainer {
     private final Set<Object> processedMethods = Collections.newSetFromMap(new IdentityHashMap<>());
     private LifecyclePhase lifecyclePhase = LifecyclePhase.CONSTRUCTING;
 
-    private enum LifecyclePhase { CONSTRUCTING, INJECTING, METHODS, READY }
+    private enum LifecyclePhase {
+        CONSTRUCTING,
+        INJECTING,
+        METHODS_ENABLED
+    }
 
-    /*
-     * Инициализация
+    /**
+     * Создаёт компоненты, внедряет поля и затем вызывает методы жизненного цикла.
+     *
+     * @param classes классы для сканирования
      */
-
     public void initialize(Set<Class<?>> classes) {
         scanClassAnnotations(classes);
         instantiateComponents();
         lifecyclePhase = LifecyclePhase.INJECTING;
         injectFields();
-        lifecyclePhase = LifecyclePhase.METHODS;
+        lifecyclePhase = LifecyclePhase.METHODS_ENABLED;
         processMethods();
-        lifecyclePhase = LifecyclePhase.READY;
     }
-
-    /*
-     * Фаза сканирования
-     */
 
     private void block(Object handler) {
         blockedClasses.add(handler.getClass());
@@ -106,19 +107,8 @@ public class IoCContainer {
         registerInstance((Class<Object>) iface, instance);
     }
 
-    /**
-     * Two passes, deliberately not one combined loop over {@code classes}: a marker-interface-backed
-     * dependency (e.g. an {@code OrmRepository} subinterface resolved to a dynamic proxy) must be
-     * registered before ANY concrete class's constructor can ask for it - but {@code classes} is a
-     * {@code Set}, with no ordering guarantee at all. A concrete class whose constructor depends on
-     * such an interface could previously get constructed (via {@code ClassAnnotationHandler.preCreate}
-     * or a dependency chain reachable during this same scan) before the loop ever reached that
-     * interface's own entry, silently failing to resolve it ("Class is ... is interface/annotation/
-     * abstract") even though nothing about the interface itself was wrong - only the Set's iteration
-     * order was unlucky. Interfaces are now fully handled first, so every marker-interface instance
-     * is already in {@code instances}/{@code implementations} before any concrete class is touched.
-     */
     private void scanClassAnnotations(Set<Class<?>> classes) {
+        // Прокси репозиториев и другие реализации интерфейсов нужны уже в конструкторах компонентов.
         Map<Class<?>, List<Class<?>>> implementationsByInterface = buildImplementationMap(classes);
 
         for (Class<?> clazz : classes) {
@@ -217,10 +207,6 @@ public class IoCContainer {
         registerImplementation((Class) iface, impl);
 
     }
-
-    /*
-     * Фаза создания instance
-     */
 
     private void instantiateComponents() {
         for (Class<?> component : resolveCreationOrder()) {
@@ -329,10 +315,6 @@ public class IoCContainer {
         return result;
     }
 
-    /*
-     * Фаза инъекций
-     */
-
     private void injectFields() {
         while (true) {
             List<Object> pending = instances.values().stream().filter(instance -> !injected.contains(instance))
@@ -374,19 +356,26 @@ public class IoCContainer {
                 || processedMethods.contains(instance) || !processingMethods.add(instance)) return;
         try {
             // PostConstruct должен завершиться до регистрации Shutdown.
-            for (boolean postConstruct : new boolean[]{true, false}) {
-                for (Method method : instance.getClass().getDeclaredMethods()) {
-                    for (Annotation annotation : method.getAnnotations()) {
-                        if ((annotation.annotationType() == PostConstruct.class) != postConstruct) continue;
-                        findHandler(methodHandlers, annotation)
-                                .map(h -> (MethodAnnotationHandler<Annotation>) h)
-                                .ifPresent(h -> h.handle(this, instance, method, annotation));
-                    }
-                }
-            }
+            processMethodAnnotations(instance, PostConstruct.class::equals);
+            processMethodAnnotations(instance, annotationType -> annotationType != PostConstruct.class);
+
             processedMethods.add(instance);
         } finally {
             processingMethods.remove(instance);
+        }
+    }
+
+    private void processMethodAnnotations(Object instance, Predicate<Class<? extends Annotation>> matchesType) {
+        for (Method method : instance.getClass().getDeclaredMethods()) {
+            for (Annotation annotation : method.getAnnotations()) {
+                if (!matchesType.test(annotation.annotationType())) {
+                    continue;
+                }
+
+                findHandler(methodHandlers, annotation)
+                        .map(h -> (MethodAnnotationHandler<Annotation>) h)
+                        .ifPresent(h -> h.handle(this, instance, method, annotation));
+            }
         }
     }
 
@@ -444,10 +433,6 @@ public class IoCContainer {
         block(interfaceHandlerMap);
     }
 
-    /*
-     * Create instance
-     */
-
     @SuppressWarnings("unchecked")
     public <T> T create(Class<T> clazz) {
         log.debug("Creating instance of {}", clazz.getName());
@@ -478,7 +463,7 @@ public class IoCContainer {
                 instance = (T) constructor.newInstance(params);
             }
             instances.put(clazz, instance);
-            postConstruct(clazz, instance);
+            runPostCreateHandlers(clazz, instance);
             initializeInstance(instance);
             return instance;
         } catch (RuntimeException | Error exception) {
@@ -500,12 +485,11 @@ public class IoCContainer {
     }
 
     /**
-     * Резолвит generic-тип параметра/поля: {@code Provider<X>} превращается в отложенный
-     * {@code () -> get(X.class)} вместо немедленного создания X, любой другой тип
-     * резолвится как раньше — через {@link #get(Class)}.
-     * <p>
-     * Публичный, а не приватный, потому что нужен и {@code IoCContainer.create()},
-     * и {@code InjectFieldHandler} (другой пакет) — одна реализация на оба места.
+     * Возвращает {@code Provider<T>} для отложенного поиска зависимости.
+     * Для обычного типа сразу вызывает {@link #get(Class)}.
+     *
+     * @param type объявленный тип поля или параметра конструктора
+     * @return провайдер или экземпляр зависимости
      */
     public Object resolveDependency(Type type) {
         if (type instanceof ParameterizedType) {
@@ -541,7 +525,7 @@ public class IoCContainer {
         return instance;
     }
 
-    private <T> void postConstruct(Class<T> clazz, T instance) {
+    private <T> void runPostCreateHandlers(Class<T> clazz, T instance) {
         for (Annotation annotation : clazz.getAnnotations()) {
             findHandler(classHandlers, annotation)
                     .map(h -> (ClassAnnotationHandler<Annotation>) h)

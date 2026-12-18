@@ -11,3 +11,18 @@ depend:
 softdepend:
   - OntaDev_Installer
   - ProtocolLib
+
+commands:
+  libs:
+    description: OntaDev plugin catalogue and diagnostics
+    aliases: [ontalibs, ontadev]
+    permission: ontadev.libs.installer
+  ontaplugins:
+    description: OntaDev plugin catalogue and diagnostics
+    permission: ontadev.libs.installer
+
+permissions:
+  ontadev.libs.installer:
+    default: op
+  ontadev.libs.installer.updates:
+    default: op

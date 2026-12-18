@@ -37,7 +37,6 @@ public class LuckPermsService {
 
         User user = userManager.getUser(uuid);
 
-        // already cached
         if (user != null) {
             boolean result = user.getCachedData()
                     .getPermissionData()
@@ -47,7 +46,6 @@ public class LuckPermsService {
             return CompletableFuture.completedFuture(result);
         }
 
-        // load async
         CompletableFuture<Boolean> future = new CompletableFuture<>();
 
         userManager.loadUser(uuid).thenAccept(loaded -> {

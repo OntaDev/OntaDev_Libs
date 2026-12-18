@@ -1,0 +1,12 @@
+enabled: false
+allow-network: false
+trusted-sha256: []
+
+# Optional Base64 DER X.509 RSA public key override.
+# Empty: use the built-in OntaDev key unless trusted-sha256 contains manual pins.
+catalog-public-key: ''
+
+# Refreshes the shared catalog off the server thread. Range: 30–3600 seconds.
+catalog-refresh-seconds: 120
+# Players also need ontadev.libs.installer.updates (operators by default).
+notify-updates: true

@@ -5,6 +5,7 @@ package com.ontadev.libs.plugin;
 
 import com.comphenix.protocol.ProtocolLibrary;
 import com.comphenix.protocol.ProtocolManager;
+import com.ontadev.libs.installer.PluginInstaller;
 import com.ontadev.libs.metrics.PluginMetrics;
 import com.ontadev.libs.multiverse.pool.BukkitWorldPoolService;
 import com.ontadev.libs.multiverse.pool.WorldPoolService;
@@ -41,6 +42,7 @@ public final class OntaDev_Libs extends OntaDev_Template {
     private BukkitWorldService worldService;
     private BukkitWorldPoolService worldPools;
     private SchematicService schematicService;
+    private PluginInstaller pluginInstaller;
 
     public static MenuManager defaultMenuManager;
     public static PlayerResolver playerResolver;
@@ -78,11 +80,15 @@ public final class OntaDev_Libs extends OntaDev_Template {
         worldPools = new BukkitWorldPoolService(this, worldService);
         worldService.registerPoolService(worldPools);
         super.onEnable();
+        pluginInstaller = PluginInstaller.register(this);
     }
 
     @Override
     public void onDisable() {
         try {
+            if (pluginInstaller != null) {
+                pluginInstaller.close();
+            }
             super.onDisable();
         } finally {
             if (schematicService != null) schematicService.close();
@@ -134,7 +140,7 @@ public final class OntaDev_Libs extends OntaDev_Template {
         String configuredUrl = settingsConfig.getDatabaseSettings().getUrl();
         boolean urlWasMissing = configuredUrl == null || configuredUrl.isBlank();
 
-        DatabaseManager databaseManager = new DatabaseManager(settingsConfig); // применит SQLite fallback при необходимости
+        DatabaseManager databaseManager = new DatabaseManager(settingsConfig);
 
         if (urlWasMissing) {
             settingsConfig.save(); // фиксируем в конфиге URL, на который откатились

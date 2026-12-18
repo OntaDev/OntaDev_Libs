@@ -6,29 +6,25 @@ package com.ontadev.libs.ioc.handlers;
 
 import com.ontadev.libs.ioc.IoCContainer;
 
-/**
- * IoC сначала проверяет, есть ли реальный класс, implements этот интерфейс
- * (через уже построенную implementationsByInterface карту):
- *  - есть -> onImplementationFound(...) (можно доверить IoC создать как обычный bean, вернув null)
- *  - нет  -> createRealization(...) обязан вернуть готовый инстанс (например Proxy)
- */
+/** Обрабатывает интерфейсы с заданным маркером при сканировании IoC. */
 public interface InterfaceHandler<I> {
 
-    /** Маркерный интерфейс, который матчим через isAssignableFrom на всех interfaces из classes. */
+    /** Возвращает маркер, по которому IoC отбирает интерфейсы. */
     Class<I> getMarkerInterface();
 
     /**
-     * Вызывается, если найден конкретный класс, implements iface.
-     * Возврат null -> IoC регистрирует implementation и создаёт как обычный bean (стандартный путь).
-     * Возврат не-null -> используется как готовый инстанс, обычный create() не вызывается.
+     * Вызывается, когда найден класс, реализующий {@code iface}.
+     *
+     * @return готовый экземпляр или {@code null}, чтобы IoC создал экземпляр {@code implementation}
      */
     default Object onImplementationFound(IoCContainer container, Class<?> iface, Class<?> implementation) {
         return null;
     }
 
     /**
-     * Вызывается, если реализации не найдено. Обязан вернуть готовый инстанс
-     * (proxy и т.п.) — иначе IoC считает интерфейс необработанным и игнорирует его.
+     * Создаёт экземпляр, например прокси, для интерфейса без класса-реализации.
+     *
+     * @return готовый экземпляр или {@code null}, если интерфейс нужно пропустить
      */
     <T> T createRealization(IoCContainer container, Class<T> iface);
 }
