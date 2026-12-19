@@ -14,7 +14,7 @@ softdepend:
 
 commands:
   libs:
-    description: OntaDev plugin catalogue and diagnostics
+    description: OntaDev plugin catalogue and management
     aliases: [ontalibs, ontadev]
     permission: ontadev.libs.installer
   ontaplugins:
@@ -25,4 +25,8 @@ permissions:
   ontadev.libs.installer:
     default: op
   ontadev.libs.installer.updates:
+    default: op
+  ontadev.libs.installer.lifecycle:
+    default: op
+  ontadev.libs.installer.update:
     default: op

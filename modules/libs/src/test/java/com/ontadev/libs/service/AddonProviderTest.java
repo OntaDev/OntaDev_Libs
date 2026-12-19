@@ -2,10 +2,12 @@ package com.ontadev.libs.service;
 
 import com.ontadev.libs.exception.AddonNotFoundException;
 import com.ontadev.libs.ioc.PluginIoC;
+import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.RegisteredServiceProvider;
 import org.bukkit.plugin.ServicesManager;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Proxy;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -64,6 +66,51 @@ class AddonProviderTest {
         PluginIoC ioc = mock(PluginIoC.class);
         addons.registerIn(ioc);
         verify(ioc).registerInstance(Runnable.class, api);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void releasesOnlyServicesOwnedByDisabledPluginAndCanResolveReplacement() {
+        ServicesManager services = mock(ServicesManager.class);
+        ClassLoader isolated = new ClassLoader(getClass().getClassLoader()) {};
+        Plugin owner = (Plugin) Proxy.newProxyInstance(isolated, new Class<?>[]{Plugin.class}, (proxy, method, args) -> null);
+        RegisteredServiceProvider<Runnable> registration = mock(RegisteredServiceProvider.class);
+        Runnable original = () -> {};
+        Runnable replacement = () -> {};
+        when(services.getRegistration(Runnable.class)).thenReturn(registration);
+        when(registration.getProvider()).thenReturn(original, replacement);
+        when(registration.getPlugin()).thenReturn(owner);
+        AddonProvider addons = new AddonProvider(services);
+
+        addons.registerAddon(Runnable.class, "Test", true);
+        addons.registerAddon(() -> "unrelated", String.class, true);
+        addons.releaseAddons(owner);
+        PluginIoC afterDisable = mock(PluginIoC.class);
+        addons.registerIn(afterDisable);
+        verify(afterDisable, never()).registerInstance(eq(Runnable.class), any());
+        verify(afterDisable).registerInstance(String.class, "unrelated");
+
+        addons.registerAddon(Runnable.class, "Test", true);
+        PluginIoC afterEnable = mock(PluginIoC.class);
+        addons.registerIn(afterEnable);
+        verify(afterEnable).registerInstance(Runnable.class, replacement);
+    }
+
+    @Test
+    void releasesSupplierResultFromOwnerLoaderEvenForSharedInterface() {
+        ClassLoader isolated = new ClassLoader(getClass().getClassLoader()) {};
+        Plugin owner = (Plugin) Proxy.newProxyInstance(isolated, new Class<?>[]{Plugin.class}, (proxy, method, args) -> null);
+        Runnable api = (Runnable) Proxy.newProxyInstance(isolated, new Class<?>[]{Runnable.class}, (proxy, method, args) -> null);
+        AddonProvider addons = new AddonProvider(mock(ServicesManager.class));
+
+        addons.registerAddon(() -> api, Runnable.class, true);
+        addons.registerAddon(() -> "unrelated", String.class, true);
+        addons.releaseAddons(owner);
+
+        PluginIoC afterDisable = mock(PluginIoC.class);
+        addons.registerIn(afterDisable);
+        verify(afterDisable, never()).registerInstance(eq(Runnable.class), any());
+        verify(afterDisable).registerInstance(String.class, "unrelated");
     }
 
     @Test

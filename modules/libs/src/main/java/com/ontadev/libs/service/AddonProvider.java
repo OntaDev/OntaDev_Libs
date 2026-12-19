@@ -2,6 +2,7 @@ package com.ontadev.libs.service;
 
 import com.ontadev.libs.exception.AddonNotFoundException;
 import com.ontadev.libs.ioc.PluginIoC;
+import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.RegisteredServiceProvider;
 import org.bukkit.plugin.ServicesManager;
 
@@ -13,7 +14,7 @@ import java.util.function.Supplier;
 /** Общий реестр найденных API аддонов. Используется в основном потоке сервера. */
 public class AddonProvider {
     private final ServicesManager services;
-    private final Map<Class<?>, Object> addons = new LinkedHashMap<>();
+    private final Map<Class<?>, RegisteredAddon> addons = new LinkedHashMap<>();
 
     /** @param services реестр сервисов Bukkit для поиска API */
     public AddonProvider(ServicesManager services) {
@@ -37,7 +38,7 @@ public class AddonProvider {
             if (required) throw new AddonNotFoundException(clazz.getName() + " not found");
             return;
         }
-        addons.put(clazz, clazz.cast(addon));
+        addons.put(clazz, new RegisteredAddon(clazz.cast(addon), null));
     }
 
     /**
@@ -50,12 +51,18 @@ public class AddonProvider {
      * @throws AddonNotFoundException если обязательный сервис не найден
      */
     public <T> void registerAddon(Class<T> clazz, String name, boolean required) {
-        registerAddon(() -> {
-            RegisteredServiceProvider<T> provider = services.getRegistration(clazz);
-            T addon = provider == null ? null : provider.getProvider();
-            if (addon == null && required) throw new AddonNotFoundException(name + " not found");
-            return addon;
-        }, clazz, required);
+        if (addons.containsKey(clazz)) {
+            return;
+        }
+
+        RegisteredServiceProvider<T> provider = services.getRegistration(clazz);
+        T addon = provider == null ? null : provider.getProvider();
+        if (addon == null) {
+            if (required) throw new AddonNotFoundException(name + " not found");
+            return;
+        }
+
+        addons.put(clazz, new RegisteredAddon(clazz.cast(addon), provider.getPlugin()));
     }
 
     /**
@@ -66,7 +73,28 @@ public class AddonProvider {
      */
     public void registerIn(PluginIoC pluginIoC) {
         pluginIoC.registerInstance(AddonProvider.class, this);
-        addons.forEach((type, addon) -> registerInstance(pluginIoC, type, addon));
+        addons.forEach((type, addon) -> registerInstance(pluginIoC, type, addon.instance));
+    }
+
+    public void releaseAddons(Plugin owner) {
+        ClassLoader ownerLoader = owner.getClass().getClassLoader();
+        addons.entrySet().removeIf(entry -> {
+            RegisteredAddon addon = entry.getValue();
+
+            return addon.owner == owner
+                    || entry.getKey().getClassLoader() == ownerLoader
+                    || addon.instance.getClass().getClassLoader() == ownerLoader;
+        });
+    }
+
+    private static final class RegisteredAddon {
+        private final Object instance;
+        private final Plugin owner;
+
+        private RegisteredAddon(Object instance, Plugin owner) {
+            this.instance = instance;
+            this.owner = owner;
+        }
     }
 
     private <T> void registerInstance(PluginIoC pluginIoC, Class<T> type, Object addon) {

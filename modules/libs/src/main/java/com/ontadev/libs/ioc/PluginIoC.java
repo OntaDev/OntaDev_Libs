@@ -38,6 +38,7 @@ public class PluginIoC {
 
     private final JavaPlugin plugin;
     private final ShutdownHandler shutdownHandler;
+    private final MenuHandler menuHandler = new MenuHandler();
     private final Set<Class<?>> listeners = new HashSet<>();
     private final YamlConfigLoader configLoader;
 
@@ -185,7 +186,7 @@ public class PluginIoC {
         container.registerClassHandler(new ServiceHandler());
         container.registerClassHandler(new CommandHandler(plugin));
         container.registerClassHandler(new AutoListenerHandler(plugin));
-        container.registerClassHandler(new MenuHandler());
+        container.registerClassHandler(menuHandler);
 
         container.registerFieldHandler(new InjectFieldHandler());
 
@@ -225,6 +226,7 @@ public class PluginIoC {
     }
 
     public void onEnable() {
+        menuHandler.restoreMenus(container);
         onEnable.forEach(Runnable::run);
     }
 }

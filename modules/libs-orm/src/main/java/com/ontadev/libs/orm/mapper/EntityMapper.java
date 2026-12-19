@@ -35,6 +35,10 @@ public final class EntityMapper {
     private final ConcurrentHashMap<Class<?>, EntityMetadata> metadataCache = new ConcurrentHashMap<>();
     private final Dialect dialect;
 
+    public void releaseEntities(ClassLoader ownerLoader) {
+        metadataCache.keySet().removeIf(type -> type.getClassLoader() == ownerLoader);
+    }
+
     public <T> T mapRow(ResultSet rs, Class<T> entityClass, StatementContext ctx) {
 
         EntityMetadata metadata = metadataOf(entityClass);

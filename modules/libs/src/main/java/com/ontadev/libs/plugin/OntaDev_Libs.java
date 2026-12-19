@@ -30,9 +30,14 @@ import com.ontadev.libs.orm.entity.SchemaGenerator;
 import com.ontadev.libs.orm.mapper.EntityMapper;
 import com.ontadev.libs.player.PlayerResolver;
 import lombok.Getter;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.Listener;
+import org.bukkit.event.server.PluginDisableEvent;
+import org.bukkit.plugin.Plugin;
 
 @SuppressWarnings("unused")
-public final class OntaDev_Libs extends OntaDev_Template {
+public final class OntaDev_Libs extends OntaDev_Template implements Listener {
     @Getter
     public static OntaDev_Libs instance;
 
@@ -81,6 +86,7 @@ public final class OntaDev_Libs extends OntaDev_Template {
         worldService.registerPoolService(worldPools);
         super.onEnable();
         pluginInstaller = PluginInstaller.register(this);
+        getServer().getPluginManager().registerEvents(this, this);
     }
 
     @Override
@@ -95,6 +101,28 @@ public final class OntaDev_Libs extends OntaDev_Template {
             if (worldPools != null) worldPools.close();
             if (worldService != null) worldService.close();
         }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onPluginDisable(PluginDisableEvent event) {
+        Plugin owner = event.getPlugin();
+        if (owner == this || !isEnabled()) {
+            return;
+        }
+
+        // Bukkit может вызвать событие до onDisable владельца.
+        getServer().getScheduler().runTask(this, () -> {
+            if (owner.isEnabled()) {
+                return;
+            }
+
+            ClassLoader ownerLoader = owner.getClass().getClassLoader();
+            addonProvider.releaseAddons(owner);
+            ormRepositoryHandler.releaseRepositories(ownerLoader);
+            schemaGenerator.releaseEntities(ownerLoader);
+            entityMapper.releaseEntities(ownerLoader);
+            ((MenuManagerImpl) defaultMenuManager).releaseMenus(ownerLoader);
+        });
     }
 
     @Override

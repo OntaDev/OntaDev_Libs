@@ -115,10 +115,19 @@ final class InstallerCatalog {
     }
 
     static PluginDescriptionFile validate(Entry entry, Path jar) throws IOException, InvalidDescriptionException {
+        return validate(entry, jar, true);
+    }
+
+    static PluginDescriptionFile validateStagedUpdate(Entry entry, Path jar) throws IOException, InvalidDescriptionException {
+        return validate(entry, jar, false);
+    }
+
+    private static PluginDescriptionFile validate(Entry entry, Path jar, boolean hot)
+            throws IOException, InvalidDescriptionException {
         PluginDescriptionFile description = describe(jar);
         if (!description.getName().equals(entry.name) || !description.getVersion().equals(entry.version)
-                || description.getLoad() != PluginLoadOrder.POSTWORLD
-                || !description.getLibraries().isEmpty()) {
+                || (hot && (description.getLoad() != PluginLoadOrder.POSTWORLD
+                || !description.getLibraries().isEmpty()))) {
             throw new IOException("Метаданные JAR не соответствуют записи или требуют запуска с сервером");
         }
         if (entry.remote && (!Set.copyOf(entry.required).equals(Set.copyOf(description.getDepend()))
@@ -127,7 +136,7 @@ final class InstallerCatalog {
         }
         try (JarFile archive = new JarFile(jar.toFile(), false)) {
             if (archive.getJarEntry("paper-plugin.yml") != null) {
-                throw new IOException("Этот формат плагина пока не поддерживает горячую загрузку");
+                throw new IOException("Этот формат плагина пока не поддерживается установщиком");
             }
         }
         if (!entry.sha256.equals(sha256(jar))) {

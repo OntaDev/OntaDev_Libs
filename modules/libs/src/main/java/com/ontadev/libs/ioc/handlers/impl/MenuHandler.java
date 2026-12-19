@@ -11,8 +11,12 @@ import com.ontadev.libs.menu.AbstractMenu;
 import com.ontadev.libs.menu.manager.MenuManager;
 import lombok.extern.slf4j.Slf4j;
 
+import java.util.ArrayList;
+import java.util.List;
+
 @Slf4j
 public class MenuHandler implements ClassAnnotationHandler<Menu> {
+    private final List<AbstractMenu> menus = new ArrayList<>();
 
     @Override
     public Class<Menu> getAnnotation() {
@@ -45,7 +49,22 @@ public class MenuHandler implements ClassAnnotationHandler<Menu> {
             return;
         }
 
-        container.get(MenuManager.class).registerMenu((AbstractMenu) instance);
+        AbstractMenu menu = (AbstractMenu) instance;
+        container.get(MenuManager.class).registerMenu(menu);
+        menus.add(menu);
+    }
+
+    public void restoreMenus(IoCContainer container) {
+        if (menus.isEmpty()) {
+            return;
+        }
+
+        MenuManager manager = container.get(MenuManager.class);
+        for (AbstractMenu menu : menus) {
+            if (manager.getMenu(menu.id()) != menu) {
+                manager.registerMenu(menu);
+            }
+        }
     }
 
     private void throwError(String className){
