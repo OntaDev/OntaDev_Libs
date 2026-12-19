@@ -26,6 +26,7 @@ import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.Plugin;
+import org.bukkit.plugin.java.JavaPlugin;
 
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
@@ -58,17 +59,52 @@ public class MenuManagerImpl implements MenuManager, Listener {
     @Override
     public <T extends AbstractMenu> void registerMenu(T menu) {
         String id = menu.id();
-        if (menus.putIfAbsent(id, menu) != null) {
-            throw new IllegalStateException("Меню с id '" + id + "' уже зарегистрировано");
-        }
+        menus.compute(id, (key, previous) -> {
+            if (previous != null && isMenuOwnerEnabled(previous)) {
+                throw new IllegalStateException("Меню с id '" + id + "' уже зарегистрировано");
+            }
+
+            return menu;
+        });
 
         menu.setMenuManager(this);
 
-        runSyncAsync(menu::resolvedStaticItemStacks)
+        runSyncAsync(() -> {
+            if (isMenuOwnerEnabled(menu)) {
+                menu.resolvedStaticItemStacks();
+            }
+        })
                 .exceptionally(ex -> {
                     log.error("Не удалось предварительно построить статичные предметы меню '{}'", id, ex);
                     return null;
                 });
+    }
+
+    public void releaseMenus(ClassLoader ownerLoader) {
+        menus.values().removeIf(menu -> menu.getClass().getClassLoader() == ownerLoader);
+        queue.removeIf(state -> state.getSession().getAbstractMenu().getClass().getClassLoader() == ownerLoader);
+
+        activeSessions.forEach((uuid, session) -> {
+            if (session.getAbstractMenu().getClass().getClassLoader() != ownerLoader
+                    || !activeSessions.remove(uuid, session)) {
+                return;
+            }
+
+            session.setClosed(true);
+
+            Player player = session.getPlayer();
+            if (player.isOnline() && player.getOpenInventory().getTopInventory() == session.getInventory()) {
+                player.closeInventory();
+            }
+        });
+    }
+
+    private boolean isMenuOwnerEnabled(AbstractMenu menu) {
+        try {
+            return JavaPlugin.getProvidingPlugin(menu.getClass()).isEnabled();
+        } catch (IllegalArgumentException | IllegalStateException ignored) {
+            return true;
+        }
     }
 
     @Override
@@ -90,7 +126,8 @@ public class MenuManagerImpl implements MenuManager, Listener {
 
                         return runSyncAsync(() -> {
                             if (!player.isOnline()) return;
-                            if (openTickets.get(uuid) != ticket) return;
+                            if (!Objects.equals(openTickets.get(uuid), ticket)) return;
+                            if (!isMenuOwnerEnabled(abstractMenu)) return;
 
                             openInternalSync(abstractMenu, player, snapshot);
                         });
@@ -227,6 +264,11 @@ public class MenuManagerImpl implements MenuManager, Listener {
             return;
         }
 
+        if (!isMenuOwnerEnabled(session.getAbstractMenu())) {
+            event.setCancelled(true);
+            return;
+        }
+
         if (session.getAbstractMenu().onClick(session.getPlayerSnapshot(), event)) {
             return;
         }
@@ -247,6 +289,11 @@ public class MenuManagerImpl implements MenuManager, Listener {
     public void onDrag(InventoryDragEvent event) {
         MenuSession session = activeSessions.get(event.getWhoClicked().getUniqueId());
         if (session == null || event.getView().getTopInventory() != session.getInventory()) {
+            return;
+        }
+
+        if (!isMenuOwnerEnabled(session.getAbstractMenu())) {
+            event.setCancelled(true);
             return;
         }
 
@@ -276,6 +323,11 @@ public class MenuManagerImpl implements MenuManager, Listener {
         MenuSession session = activeSessions.get(event.getPlayer().getUniqueId());
         if (session == null) return;
 
+        if (!isMenuOwnerEnabled(session.getAbstractMenu())) {
+            event.setCancelled(true);
+            return;
+        }
+
         if (session.getAbstractMenu().onDrop(session.getPlayerSnapshot(), event)) {
             return;
         }
@@ -291,9 +343,14 @@ public class MenuManagerImpl implements MenuManager, Listener {
         MenuSession session = activeSessions.get(uuid);
 
         if (session != null && event.getView().getTopInventory() == session.getInventory()) {
-            session.getAbstractMenu().onClose(session.getPlayerSnapshot(), session.getPlayer(), session.getInventory());
-            session.setClosed(true);
-            activeSessions.remove(uuid);
+            try {
+                if (isMenuOwnerEnabled(session.getAbstractMenu())) {
+                    session.getAbstractMenu().onClose(session.getPlayerSnapshot(), session.getPlayer(), session.getInventory());
+                }
+            } finally {
+                session.setClosed(true);
+                activeSessions.remove(uuid, session);
+            }
         }
     }
 
@@ -339,7 +396,7 @@ public class MenuManagerImpl implements MenuManager, Listener {
 
             MenuSession session = state.getSession();
 
-            if (session.isClosed()) {
+            if (session.isClosed() || !isMenuOwnerEnabled(session.getAbstractMenu())) {
                 continue;
             }
 

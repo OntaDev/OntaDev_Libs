@@ -16,15 +16,47 @@ import java.util.*;
 public abstract class AbstractCommand extends Command {
     protected final Map<String, SubCommand> subCommands = new HashMap<>();
 
+    private final Map<String, SubCommand> aliases = new LinkedHashMap<>();
+    private final Map<String, SubCommand> hiddenAliases = new LinkedHashMap<>();
+
     public AbstractCommand() {
         super("temp");
     }
 
 
     public void registerSubCommand(SubCommand subCommand) {
-        String name = subCommand.getName().toLowerCase();
+        String name = normalize(subCommand.getName());
+        SubCommand previous = subCommands.put(name, subCommand);
+        if (previous != null) {
+            aliases.values().removeIf(command -> command == previous);
+            hiddenAliases.values().removeIf(command -> command == previous);
+        }
 
-        subCommands.put(name, subCommand);
+        registerAliases(aliases, subCommand.getAliases(), subCommand);
+        registerAliases(hiddenAliases, subCommand.getHiddenAliases(), subCommand);
+    }
+
+    private void registerAliases(Map<String, SubCommand> target, List<String> names, SubCommand subCommand) {
+        for (String name : names) {
+            if (name != null && !name.isBlank()) {
+                target.put(normalize(name), subCommand);
+            }
+        }
+    }
+
+    private SubCommand resolveSubCommand(String token) {
+        String name = normalize(token);
+        SubCommand subCommand = subCommands.get(name);
+        if (subCommand != null) {
+            return subCommand;
+        }
+
+        subCommand = aliases.get(name);
+        return subCommand != null ? subCommand : hiddenAliases.get(name);
+    }
+
+    private static String normalize(String token) {
+        return token.toLowerCase(Locale.ROOT);
     }
 
     public void register(Plugin plugin) {
@@ -46,11 +78,11 @@ public abstract class AbstractCommand extends Command {
     @Override
     public boolean execute(@NotNull CommandSender sender, @NotNull String commandLabel, @NotNull String[] args) {
         if (args.length > 0 && !subCommands.isEmpty()) {
-            SubCommand subCommand = subCommands.get(args[0].toLowerCase());
+            SubCommand subCommand = resolveSubCommand(args[0]);
             if (subCommand != null) {
                 String[] subArgs = Arrays.copyOfRange(args, 1, args.length);
 
-                if (!subCommand.hasPermission(sender, this, "", subArgs)) {
+                if (!subCommand.hasPermission(sender, this, commandLabel, subArgs)) {
                     subCommand.noPermission(sender, this, commandLabel, subArgs);
                     return true;
                 }
@@ -66,36 +98,49 @@ public abstract class AbstractCommand extends Command {
     protected void handle(CommandSender sender, Command command, String commandLabel, String[] args) {}
 
     private List<String> filter(List<String> strings, String... args) {
-        if (strings == null || strings.isEmpty()) return new ArrayList<>();
-        String lastArg = args[args.length - 1].toLowerCase().trim();
         List<String> filtered = new ArrayList<>();
+        if (strings == null || strings.isEmpty() || args.length == 0) {
+            return filtered;
+        }
+
+        String lastArg = normalize(args[args.length - 1].trim());
         for (String string : strings) {
-            if (string.toLowerCase().startsWith(lastArg.toLowerCase())) filtered.add(string);
+            if (normalize(string).startsWith(lastArg)) {
+                filtered.add(string);
+            }
         }
         return filtered;
     }
 
     public List<String> complete(CommandSender sender, String label, String... args) {
-
         if (args.length == 1) {
-            List<String> result = new ArrayList<>();
+            Set<String> names = new LinkedHashSet<>(subCommands.keySet());
+            names.addAll(aliases.keySet());
 
-            for (Map.Entry<String, SubCommand> entry : subCommands.entrySet()) {
-                SubCommand subCommand = entry.getValue();
-                String name = entry.getKey();
-                String[] subArgs = Arrays.copyOfRange(args, 1, args.length);
-
-                if (!subCommand.hasPermission(sender, this, label, subArgs)) {
-                    continue;
+            String prefix = normalize(args[0].trim());
+            if (!prefix.isEmpty()) {
+                for (String alias : hiddenAliases.keySet()) {
+                    if (alias.startsWith(prefix)) {
+                        names.add(alias);
+                    }
                 }
-                result.add(name);
+            }
+
+            List<String> result = new ArrayList<>();
+            for (String name : names) {
+                SubCommand subCommand = resolveSubCommand(name);
+                if (subCommand.hasPermission(sender, this, label)) {
+                    result.add(name);
+                }
             }
             return result;
+        }
 
-        } else if (args.length > 1) {
-            SubCommand subCommand = subCommands.get(args[0].toLowerCase());
-            if (subCommand != null) {
-                return subCommand.complete(sender, Arrays.copyOfRange(args, 1, args.length));
+        if (args.length > 1) {
+            SubCommand subCommand = resolveSubCommand(args[0]);
+            String[] subArgs = Arrays.copyOfRange(args, 1, args.length);
+            if (subCommand != null && subCommand.hasPermission(sender, this, label, subArgs)) {
+                return subCommand.complete(sender, subArgs);
             }
         }
         return Collections.emptyList();

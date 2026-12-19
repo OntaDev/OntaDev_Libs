@@ -33,6 +33,10 @@ public class OrmRepositoryHandler implements InterfaceHandler<OrmRepository> {
         return thread;
     });
 
+    public void releaseRepositories(ClassLoader ownerLoader) {
+        handlersByInterface.keySet().removeIf(type -> type.getClassLoader() == ownerLoader);
+    }
+
     @Override
     public Class<OrmRepository> getMarkerInterface() {
         return OrmRepository.class;

@@ -23,6 +23,17 @@ public abstract class SubCommand {
         this.name = name;
     }
 
+    public List<String> getAliases() {
+        return Collections.emptyList();
+    }
+
+    /**
+     * Исполняемые алиасы, которые появляются в подсказках только по непустому префиксу.
+     */
+    public List<String> getHiddenAliases() {
+        return Collections.emptyList();
+    }
+
     public void execute(CommandSender sender, Command command, String label, String... args) {
     }
 

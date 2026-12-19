@@ -25,6 +25,10 @@ public final class SchemaGenerator {
     private final Set<Class<?>> alreadyGenerated = ConcurrentHashMap.newKeySet();
     private final EntityMapper entityMapper;
 
+    public void releaseEntities(ClassLoader ownerLoader) {
+        alreadyGenerated.removeIf(type -> type.getClassLoader() == ownerLoader);
+    }
+
     public void ensureGenerated(Class<?> entityClass) {
         if (!alreadyGenerated.add(entityClass)) {
             return;

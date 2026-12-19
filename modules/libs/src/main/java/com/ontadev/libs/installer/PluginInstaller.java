@@ -23,6 +23,7 @@ import org.bukkit.plugin.PluginDescriptionFile;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitTask;
 import com.ontadev.libs.item.PlayerHeadModel;
+import com.ontadev.libs.lifecycle.PluginLifecycle;
 import com.ontadev.libs.message.Message;
 import com.ontadev.libs.message.Placeholders;
 
@@ -48,6 +49,8 @@ import java.util.stream.Collectors;
 
 public final class PluginInstaller implements Listener, AutoCloseable {
     private static final String PERMISSION = "ontadev.libs.installer";
+    private static final String LIFECYCLE_PERMISSION = "ontadev.libs.installer.lifecycle";
+    private static final String STAGE_UPDATE_PERMISSION = "ontadev.libs.installer.update";
     private static final String UPDATE_PERMISSION = "ontadev.libs.installer.updates";
     private static final int REFRESH_SLOT = 50;
     private static final int PAGE_SIZE = 28;
@@ -60,6 +63,7 @@ public final class PluginInstaller implements Listener, AutoCloseable {
     }
 
     private final JavaPlugin owner;
+    private final PluginLifecycle lifecycle;
     private final Path plugins;
     private final Path data;
     private final Path artifacts;
@@ -87,6 +91,7 @@ public final class PluginInstaller implements Listener, AutoCloseable {
 
     private PluginInstaller(JavaPlugin owner) {
         this.owner = owner;
+        this.lifecycle = new PluginLifecycle(owner);
         data = owner.getDataFolder().toPath();
         plugins = data.getParent();
         artifacts = data.resolve("installer-artifacts");
@@ -99,15 +104,8 @@ public final class PluginInstaller implements Listener, AutoCloseable {
         }
         owner.getCommand("ontaplugins").setExecutor((sender, command, label, args) -> installer.open(sender));
         var libs = owner.getCommand("libs");
-        libs.setExecutor((sender, command, label, args) -> installer.open(sender, args));
-        libs.setTabCompleter((sender, command, alias, args) -> {
-            if (args.length != 1 || !sender.hasPermission(PERMISSION)) {
-                return List.of();
-            }
-            return List.of("market", "installed").stream()
-                    .filter(name -> name.startsWith(args[0].toLowerCase(Locale.ROOT)))
-                    .collect(Collectors.toList());
-        });
+        libs.setExecutor((sender, command, label, args) -> installer.onLibsCommand(sender, label, args));
+        libs.setTabCompleter((sender, command, alias, args) -> installer.completeLibsCommand(sender, args));
         installer.menuEnabled = installer.setting("enabled");
         owner.getServer().getPluginManager().registerEvents(installer, owner);
         installer.refreshTimer = owner.getServer().getScheduler().runTaskTimer(owner, () -> {
@@ -116,6 +114,100 @@ public final class PluginInstaller implements Listener, AutoCloseable {
             }
         }, 1, 20);
         return installer;
+    }
+
+    private boolean onLibsCommand(CommandSender sender, String label, String[] args) {
+        if (args.length == 0) {
+            return open(sender);
+        }
+        String action = args[0].toLowerCase(Locale.ROOT);
+        String permission = managementPermission(action);
+        if (permission == null) {
+            return open(sender, args);
+        }
+        if (!sender.hasPermission(PERMISSION) || !sender.hasPermission(permission)) {
+            sender.sendMessage("У тебя нет прав на эту команду.");
+            return true;
+        }
+        if (args.length != 2) {
+            sender.sendMessage("Использование: /" + label + " " + action + " <плагин>");
+            return true;
+        }
+        String pluginName = args[1];
+        switch (action) {
+            case "reload":
+                sender.sendMessage(lifecycle.reload(pluginName));
+                break;
+            case "restart":
+                sender.sendMessage(lifecycle.restart(pluginName));
+                break;
+            case "update":
+                stageUpdate(sender, pluginName);
+                break;
+            default:
+                throw new IllegalStateException(action);
+        }
+        return true;
+    }
+
+    private List<String> completeLibsCommand(CommandSender sender, String[] args) {
+        if (!sender.hasPermission(PERMISSION)) {
+            return List.of();
+        }
+        if (args.length == 1) {
+            String prefix = args[0].toLowerCase(Locale.ROOT);
+            List<String> names = new ArrayList<>(List.of("market", "installed"));
+            if (!prefix.isEmpty()) {
+                names.addAll(List.of("shop", "my"));
+            }
+            if (sender.hasPermission(LIFECYCLE_PERMISSION)) {
+                names.addAll(List.of("reload", "restart"));
+            }
+            if (sender.hasPermission(STAGE_UPDATE_PERMISSION)) {
+                names.add("update");
+            }
+            return names.stream().filter(name -> name.startsWith(prefix)).collect(Collectors.toList());
+        }
+        if (args.length != 2) {
+            return List.of();
+        }
+        String action = args[0].toLowerCase(Locale.ROOT);
+        String permission = managementPermission(action);
+        if (permission == null || !sender.hasPermission(permission)) {
+            return List.of();
+        }
+        String prefix = args[1].toLowerCase(Locale.ROOT);
+        return java.util.Arrays.stream(owner.getServer().getPluginManager().getPlugins())
+                .filter(plugin -> plugin.getName().toLowerCase(Locale.ROOT).startsWith(prefix))
+                .filter(plugin -> supportsManagement(action, plugin))
+                .map(Plugin::getName)
+                .sorted(String.CASE_INSENSITIVE_ORDER)
+                .collect(Collectors.toList());
+    }
+
+    private boolean supportsManagement(String action, Plugin plugin) {
+        switch (action) {
+            case "reload":
+                return lifecycle.canReload(plugin);
+            case "restart":
+                return lifecycle.canRestart(plugin);
+            case "update":
+                return owned(plugin.getDescription());
+            default:
+                return false;
+        }
+    }
+
+    private static String managementPermission(String action) {
+        switch (action) {
+            case "reload":
+            case "restart":
+                return LIFECYCLE_PERMISSION;
+            case "update":
+                return STAGE_UPDATE_PERMISSION;
+            default:
+                return null;
+        }
     }
 
     private boolean open(CommandSender sender) {
@@ -751,6 +843,136 @@ public final class PluginInstaller implements Listener, AutoCloseable {
         });
     }
 
+    private void stageUpdate(CommandSender sender, String pluginName) {
+        if (closed || busy) {
+            sender.sendMessage("Установщик занят. Повтори команду позже.");
+            return;
+        }
+
+        Plugin plugin = java.util.Arrays.stream(owner.getServer().getPluginManager().getPlugins())
+                .filter(installed -> installed.getName().equalsIgnoreCase(pluginName))
+                .findFirst().orElse(null);
+        if (plugin == null || !owned(plugin.getDescription())) {
+            sender.sendMessage("Установленный плагин OntaDev с таким именем не найден.");
+            return;
+        }
+
+        PluginDescriptionFile running = plugin.getDescription();
+        YamlConfiguration settings = YamlConfiguration.loadConfiguration(data.resolve("installer.yml").toFile());
+        String signingKey = catalogPublicKey(settings, trustedHashes(settings));
+        if (!settings.getBoolean("enabled") || !settings.getBoolean("allow-network") || signingKey.isBlank()) {
+            sender.sendMessage("Для обновления включи установщик и доступ к подписанному каталогу в installer.yml.");
+            return;
+        }
+
+        Path updateFolder = owner.getServer().getUpdateFolderFile().toPath();
+        String minecraft = Bukkit.getBukkitVersion().split("-", 2)[0];
+        busy = true;
+        sender.sendMessage("Проверяю обновление " + running.getName() + "…");
+        worker.execute(() -> prepareStagedUpdate(sender, plugin, running, signingKey, minecraft, updateFolder));
+    }
+
+    private void prepareStagedUpdate(CommandSender sender, Plugin plugin, PluginDescriptionFile running,
+                                     String signingKey, String minecraft, Path updateFolder) {
+        Path staged = null;
+        try {
+            var catalog = InstallerRemoteCatalog.fetch(Set.of(), signingKey);
+            var entry = catalog.entries.stream().filter(release -> release.name.equals(running.getName()))
+                    .findFirst().orElseThrow(() -> new IOException("Плагин не найден в подписанном каталоге."));
+            if (catalog.expires <= java.time.Instant.now().getEpochSecond()) {
+                throw new IOException("Подпись каталога устарела. Повтори попытку.");
+            }
+            if (!InstallerReleaseVersion.isNewer(running.getVersion(), entry.version)) {
+                finishStagedUpdate(sender, "Более новой версии нет. Сейчас установлена " + running.getVersion() + ".");
+                return;
+            }
+            if (!entry.minecraft.contains(minecraft) || Runtime.version().feature() < entry.java) {
+                throw new IOException("Обновление не поддерживает текущую версию Minecraft или Java.");
+            }
+
+            var installed = InstallerStagedUpdate.locate(plugins, running);
+            Path folder = InstallerStagedUpdate.folder(plugins, updateFolder);
+            Path target = folder.resolve(installed.jar.getFileName());
+            if (InstallerStagedUpdate.alreadyStaged(target, entry)) {
+                finishStagedUpdate(sender, "Версия " + entry.version + " уже ждёт перезапуска сервера.");
+                return;
+            }
+
+            staged = Files.createTempFile(folder, ".ontadev-update-", ".part");
+            InstallerArtifacts.fetch(entry, artifacts, staged);
+            var candidate = InstallerCatalog.validateStagedUpdate(entry, staged);
+            if (!owned(candidate) || !candidate.getMain().equals(running.getMain())) {
+                throw new IOException("Точка входа нового JAR отличается от установленного плагина.");
+            }
+
+            Path verified = staged;
+            pending.set(verified);
+            if (reply(() -> publishStagedUpdate(sender, plugin, entry, catalog.expires, signingKey,
+                    installed, target, verified))) {
+                staged = null;
+            }
+        } catch (Exception e) {
+            owner.getLogger().log(Level.WARNING, "Обновление отклонено: " + running.getName(), e);
+            finishStagedUpdate(sender, "Обновление не подготовлено. Причина в консоли сервера.");
+        } finally {
+            if (staged != null) {
+                pending.compareAndSet(staged, null);
+                remove(staged);
+            }
+        }
+    }
+
+    private void publishStagedUpdate(CommandSender sender, Plugin plugin, InstallerCatalog.Entry entry, long expires,
+                                     String signingKey, InstallerStagedUpdate.Installed installed,
+                                     Path target, Path staged) {
+        try {
+            if (!mayPublishStagedUpdate(sender)) {
+                return;
+            }
+
+            var settings = YamlConfiguration.loadConfiguration(data.resolve("installer.yml").toFile());
+            if (!settings.getBoolean("enabled") || !settings.getBoolean("allow-network")
+                    || !signingKey.equals(catalogPublicKey(settings, trustedHashes(settings)))
+                    || expires <= java.time.Instant.now().getEpochSecond()) {
+                throw new IOException("Настройки изменились или подпись каталога устарела.");
+            }
+            if (owner.getServer().getPluginManager().getPlugin(plugin.getName()) != plugin
+                    || !target.getParent().equals(owner.getServer().getUpdateFolderFile().toPath().toAbsolutePath().normalize())) {
+                throw new IOException("Запущенный плагин или папка обновлений изменились.");
+            }
+            for (String dependency : entry.required) {
+                if (!enabled(dependency)) {
+                    throw new IOException("Для обновления требуется включить зависимость: " + dependency + ".");
+                }
+            }
+
+            InstallerStagedUpdate.publish(target, staged, installed);
+            sender.sendMessage("Подготовлено обновление " + entry.name + " до " + entry.version
+                    + ". Текущая версия работает до перезапуска сервера.");
+        } catch (IOException | RuntimeException e) {
+            owner.getLogger().log(Level.WARNING, "Не удалось подготовить обновление: " + entry.name, e);
+            sender.sendMessage("Обновление не подготовлено. Причина в консоли сервера.");
+        } finally {
+            pending.compareAndSet(staged, null);
+            remove(staged);
+            busy = false;
+        }
+    }
+
+    private void finishStagedUpdate(CommandSender sender, String message) {
+        reply(() -> {
+            busy = false;
+            if (mayPublishStagedUpdate(sender)) {
+                sender.sendMessage(message);
+            }
+        });
+    }
+
+    private boolean mayPublishStagedUpdate(CommandSender sender) {
+        return !closed && sender.hasPermission(PERMISSION) && sender.hasPermission(STAGE_UPDATE_PERMISSION)
+                && (!(sender instanceof Player) || ((Player) sender).isOnline());
+    }
+
     private void activate(Player player, Inventory original, Row row, Path staged) {
         Path target = plugins.resolve(row.name() + ".jar");
         boolean published = false;
@@ -778,9 +1000,12 @@ public final class PluginInstaller implements Listener, AutoCloseable {
             }
             active = true;
             boolean commandsSynced = syncLegacyCommands();
+            if (!owner.getServer().getBukkitVersion().startsWith("1.16.")) {
+                commandsSynced = HotLoadCommands.refresh(owner.getServer().getOnlinePlayers(), owner.getLogger());
+            }
             player.sendMessage("Плагин " + row.name() + " включён без перезапуска.");
             if (!commandsSynced) {
-                player.sendMessage("Не удалось обновить список команд. Они появятся после перезапуска сервера.");
+                player.sendMessage("Не удалось обновить список команд для всех игроков. Подробности в консоли.");
             }
             open(player);
         } catch (Exception | LinkageError e) {
